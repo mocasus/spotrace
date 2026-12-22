@@ -340,11 +340,22 @@ public class SpotMonitorPlugin extends Plugin {
     @PluginMethod
     public void testTelegram(PluginCall call) {
         String botToken = SpotMonitorService.cleanBotToken(call.getString("botToken", ""));
-        String chatId = call.getString("chatId", "").trim();
+        String chatId = call.getString("chatId", "").replaceAll("[^0-9-]", "");
         String displayName = call.getString("displayName", "SpotRace");
         if (botToken.isEmpty() || chatId.isEmpty()) {
-            call.reject("Bot Token dan Chat ID wajib diisi.");
+            call.reject("Bot Token dan Chat ID (angka) wajib diisi.");
             return;
+        }
+        // Ensure foreground guard service is actively running so 2-way Telegram polling works!
+        Context ctx = getContext();
+        Intent svcIntent = new Intent(ctx, SpotMonitorService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(svcIntent);
+            } else {
+                ctx.startService(svcIntent);
+            }
+        } catch (Exception ignored) {
         }
         executor.execute(() -> {
             try {

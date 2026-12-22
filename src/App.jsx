@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { Lobby } from './components/Lobby';
+import { LyricsPanel } from './components/LyricsPanel';
 import { OledSaver } from './components/OledSaver';
 import { OnboardingModal } from './components/OnboardingModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -75,6 +76,7 @@ import {
   saveUptimeStats,
   subscribeRoom
 } from './lib/roomSync';
+import { fetchLyrics, getActiveLyricIndex } from './lib/lyrics';
 import {
   fetchSpotifyCurrentlyPlaying,
   handleSpotifyCallbackIfPresent,
@@ -102,7 +104,13 @@ const DEFAULT_LIVE = {
   pendingOledLaunch: false,
   tgStatus: 'idle',
   tgBotUsername: '',
-  tgLastError: ''
+  tgLastError: '',
+  tgLastCommand: '',
+  tgLastFromChat: '',
+  tgPollCount: 0,
+  progressMs: 0,
+  durationMs: 0,
+  syncedAtMs: 0
 };
 
 export function App() {
@@ -113,7 +121,10 @@ export function App() {
   const [members, setMembers] = useState([]);
   const [logs, setLogs] = useState([]);
   const [range, setRange] = useState('today'); // today | week | total
-  const [panelTab, setPanelTab] = useState('leaderboard'); // leaderboard | analytics | history
+  const [panelTab, setPanelTab] = useState('leaderboard'); // leaderboard | lyrics | analytics | history
+  const [lyricsData, setLyricsData] = useState(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [liveProgressMs, setLiveProgressMs] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(() => isNativeAndroid() && !hasCompletedOnboarding());
   const [oledOpen, setOledOpen] = useState(false);
@@ -233,7 +244,16 @@ export function App() {
         .catch(() => {});
     }, 2800);
 
-    return () => {
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return () => {
       active = false;
       clearTimeout(timer);
       unsub?.();
@@ -302,7 +322,16 @@ export function App() {
     syncOnline();
     window.addEventListener('online', syncOnline);
     window.addEventListener('offline', syncOnline);
-    return () => {
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return () => {
       window.removeEventListener('online', syncOnline);
       window.removeEventListener('offline', syncOnline);
     };
@@ -351,9 +380,15 @@ export function App() {
                   trackTitle: res.trackTitle,
                   trackArtist: res.trackArtist || 'Spotify',
                   trackAlbum: res.trackAlbum || '',
-                  trackThumb: res.trackThumb || ''
+                  trackThumb: res.trackThumb || '',
+                  progressMs: res.progressMs || 0,
+                  durationMs: res.durationMs || 0,
+                  syncedAtMs: res.syncedAtMs || Date.now()
                 }
-              : {})
+              : {
+                  progressMs: res.progressMs || 0,
+                  syncedAtMs: res.syncedAtMs || Date.now()
+                })
           }));
         } else if (res.trackTitle && !liveRef.current.trackTitle) {
           setLive((prev) => ({
@@ -369,7 +404,16 @@ export function App() {
     };
     poll();
     const id = setInterval(poll, 10000);
-    return () => {
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return () => {
       active = false;
       clearInterval(id);
     };
@@ -384,6 +428,45 @@ export function App() {
       detectionSource: webSessionOn ? 'web_session' : 'none'
     }));
   }, [webSessionOn, nativeApp, spotifyConnected]);
+
+  // Fetch lyrics automatically whenever song title/artist changes
+  useEffect(() => {
+    const title = (live.trackTitle || '').trim();
+    if (!title) {
+      setLyricsData(null);
+      return undefined;
+    }
+    let active = true;
+    setLyricsLoading(true);
+    fetchLyrics({ title, artist: live.trackArtist })
+      .then((data) => {
+        if (active) setLyricsData(data);
+      })
+      .catch(() => {
+        if (active) setLyricsData(null);
+      })
+      .finally(() => {
+        if (active) setLyricsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [live.trackTitle, live.trackArtist]);
+
+  // Smooth 1s lyric progress ticker when synced Spotify API progress is available
+  useEffect(() => {
+    if (!live.isPlaying || !live.syncedAtMs) {
+      setLiveProgressMs(live.progressMs || 0);
+      return undefined;
+    }
+    const update = () => {
+      const elapsed = Math.max(0, Date.now() - live.syncedAtMs);
+      setLiveProgressMs((live.progressMs || 0) + elapsed);
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [live.isPlaying, live.progressMs, live.syncedAtMs]);
 
   // 10s online-only minute counter & uptime tracker
   useEffect(() => {
@@ -470,7 +553,16 @@ export function App() {
       }
     }, 10000);
 
-    return () => clearInterval(timer);
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return () => clearInterval(timer);
   }, [profile?.roomCode]);
 
   // Heartbeat sync every 30s or state change
@@ -487,7 +579,16 @@ export function App() {
     };
     send();
     const id = setInterval(send, 30000);
-    return () => clearInterval(id);
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return () => clearInterval(id);
   }, [profile?.roomCode, live.isPlaying, live.trackTitle, live.isOnline, buildLocalMemberRow]);
 
   const handleLookupSpotifyLink = async (e) => {
@@ -587,7 +688,16 @@ export function App() {
   };
 
   if (!profile) {
-    return (
+    const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return (
       <>
         <Lobby onEnterRoom={handleEnterRoom} />
         <OnboardingModal
@@ -606,6 +716,15 @@ export function App() {
   const goalRemain = Math.max(0, Math.round(dailyGoal - (Number(profile.minutesToday) || 0)));
   const etaClock = goalRemain > 0 ? fmtClock(Date.now() + goalRemain * 60000) : null;
   const uptimePct = uptime.totalTicks > 0 ? Math.round((uptime.playingTicks / uptime.totalTicks) * 100) : 100;
+
+  const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
 
   return (
     <div className={`app-shell ${myStatus === 'playing' ? 'is-live' : ''}`}>
@@ -732,6 +851,18 @@ export function App() {
               <span /><span /><span /><span /><span />
             </div>
           </div>
+
+          {activeLyricLine && (
+            <button
+              type="button"
+              className="lyric-preview-btn"
+              onClick={() => setPanelTab('lyrics')}
+              title="Buka lirik lengkap"
+            >
+              <span>♪</span>
+              <span className="lyric-preview-text">{activeLyricLine}</span>
+            </button>
+          )}
 
           {/* Primary Controls */}
           {nativeApp ? (
@@ -892,13 +1023,16 @@ export function App() {
           <div className="card-head">
             <div className="seg" role="tablist" aria-label="Panel room">
               <button type="button" role="tab" aria-pressed={panelTab === 'leaderboard'} onClick={() => setPanelTab('leaderboard')}>
-                Leaderboard
+                Rank
+              </button>
+              <button type="button" role="tab" aria-pressed={panelTab === 'lyrics'} onClick={() => setPanelTab('lyrics')}>
+                Lirik
               </button>
               <button type="button" role="tab" aria-pressed={panelTab === 'analytics'} onClick={() => setPanelTab('analytics')}>
-                Analitik
+                Grafik
               </button>
               <button type="button" role="tab" aria-pressed={panelTab === 'history'} onClick={() => setPanelTab('history')}>
-                Riwayat
+                Log
               </button>
             </div>
 
@@ -921,7 +1055,16 @@ export function App() {
                   Number(range === 'today' ? m.minutes_today : range === 'week' ? m.minutes_week : m.minutes_total) || 0;
                 const pct = Math.max(4, Math.min(100, (score / maxScore) * 100));
 
-                return (
+                const activeLyricIdx = lyricsData?.synced?.length && liveProgressMs > 0
+    ? getActiveLyricIndex(lyricsData.synced, liveProgressMs)
+    : -1;
+  const activeLyricLine = activeLyricIdx >= 0
+    ? lyricsData.synced[activeLyricIdx]?.text
+    : lyricsData?.plain
+      ? lyricsData.plain.split(/\r?\n/).find((l) => l.trim()) || ''
+      : '';
+
+  return (
                   <div key={m.id} className={`lb-row ${isMe ? 'me' : ''}`}>
                     <div className="lb-top">
                       <div className={`lb-rank ${idx === 0 ? 'r1 leader-pulse' : ''} num`}>#{idx + 1}</div>
@@ -957,6 +1100,17 @@ export function App() {
                 </button>
               )}
             </div>
+          )}
+
+          {panelTab === 'lyrics' && (
+            <LyricsPanel
+              trackTitle={live.trackTitle}
+              trackArtist={live.trackArtist}
+              lyricsData={lyricsData}
+              loading={lyricsLoading}
+              progressMs={liveProgressMs}
+              isPlaying={live.isPlaying}
+            />
           )}
 
           {panelTab === 'analytics' && (
@@ -1023,6 +1177,9 @@ export function App() {
         tgStatus={live.tgStatus}
         tgBotUsername={live.tgBotUsername}
         tgLastError={live.tgLastError}
+        tgLastCommand={live.tgLastCommand}
+        tgLastFromChat={live.tgLastFromChat}
+        tgPollCount={live.tgPollCount}
         spotifyConnected={spotifyConnected}
         onSpotifyDisconnected={() => {
           setSpotifyConnected(false);

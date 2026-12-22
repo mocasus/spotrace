@@ -100,6 +100,33 @@ export async function sendTelegramMessage({ botToken, chatId, text, withKeyboard
   return { ok: true };
 }
 
+export async function detectTelegramChatId(botToken) {
+  const token = cleanBotToken(botToken);
+  if (!token || !token.includes(':')) {
+    throw new Error('Isi Bot Token dari @BotFather dulu (contoh: 123456789:ABCdef...).');
+  }
+  const me = await getTelegramBotMe(token);
+  await clearTelegramWebhook(token);
+  const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?limit=20`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(data.description || `Gagal membaca pesan bot (HTTP ${res.status}).`);
+  }
+  const list = Array.isArray(data.result) ? data.result : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i]?.message || list[i]?.channel_post;
+    if (msg?.chat?.id !== undefined && msg?.chat?.id !== null) {
+      return {
+        chatId: String(msg.chat.id),
+        firstName: msg.chat.first_name || msg.chat.title || '',
+        username: msg.chat.username || '',
+        botUsername: me.username
+      };
+    }
+  }
+  throw new Error(`Belum ada pesan masuk ke @${me.username}! Buka Telegram → cari @${me.username} → tekan Start (/start), lalu klik tombol Deteksi lagi.`);
+}
+
 export async function testTelegramAlert({ botToken, chatId, displayName }) {
   if (isNativeAndroid()) {
     return SpotMonitor.testTelegram({ botToken, chatId, displayName });

@@ -37,6 +37,9 @@ public final class SpotStateHolder {
     public static volatile String tgStatus = "idle"; // idle | polling | error
     public static volatile String tgBotUsername = "";
     public static volatile String tgLastError = "";
+    public static volatile String tgLastCommand = "";
+    public static volatile String tgLastFromChat = "";
+    public static volatile int tgPollCount = 0;
 
     private SpotStateHolder() {}
 
@@ -171,6 +174,9 @@ public final class SpotStateHolder {
         obj.put("tgStatus", tgStatus != null ? tgStatus : "idle");
         obj.put("tgBotUsername", tgBotUsername != null ? tgBotUsername : "");
         obj.put("tgLastError", tgLastError != null ? tgLastError : "");
+        obj.put("tgLastCommand", tgLastCommand != null ? tgLastCommand : "");
+        obj.put("tgLastFromChat", tgLastFromChat != null ? tgLastFromChat : "");
+        obj.put("tgPollCount", tgPollCount);
         return obj;
     }
 

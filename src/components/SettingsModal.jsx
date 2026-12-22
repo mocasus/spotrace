@@ -3,6 +3,7 @@ import { Bell, CheckCircle2, Copy, Download, HelpCircle, LogOut, Music2, Refresh
 import { checkForApkUpdate, getInstalledVersion, openApkDownload, RELEASE_APK_URL } from '../lib/appUpdate';
 import { APP_VERSION } from '../lib/appVersion';
 import {
+  detectTelegramChatId,
   isNativeAndroid,
   openAppInfoSettings,
   openNotificationAccess,
@@ -27,6 +28,9 @@ export function SettingsModal({
   tgStatus = 'idle',
   tgBotUsername = '',
   tgLastError = '',
+  tgLastCommand = '',
+  tgLastFromChat = '',
+  tgPollCount = 0,
   spotifyConnected = false,
   onSpotifyDisconnected,
   updateProgress = null,
@@ -37,6 +41,7 @@ export function SettingsModal({
 }) {
   const [form, setForm] = useState(alerts);
   const [testing, setTesting] = useState(false);
+  const [detectingChat, setDetectingChat] = useState(false);
   const [err, setErr] = useState('');
   const [tgSuccessMsg, setTgSuccessMsg] = useState('');
   const [spClientId, setSpClientId] = useState(() => loadSpotifyAuth()?.clientId || getEnvSpotifyClientId());
@@ -90,6 +95,27 @@ export function SettingsModal({
       oledDimOpacity: Math.max(0.25, Math.min(1, Number(form.oledDimOpacity) || 0.72))
     });
     onClose();
+  };
+
+  const handleDetectChatId = async () => {
+    const token = form.botToken.trim();
+    if (!token) {
+      setErr('Tempel Bot Token dari @BotFather dulu ya.');
+      return;
+    }
+    setErr('');
+    setTgSuccessMsg('');
+    setDetectingChat(true);
+    try {
+      const info = await detectTelegramChatId(token);
+      setForm((f) => ({ ...f, chatId: info.chatId }));
+      setTgSuccessMsg(`Ketemu! Chat ID: ${info.chatId}${info.firstName ? ` (${info.firstName})` : ''} · Bot @${info.botUsername}`);
+      onToast?.(`Chat ID otomatis terisi: ${info.chatId}`);
+    } catch (e) {
+      setErr(e?.message || 'Gagal mendeteksi Chat ID.');
+    } finally {
+      setDetectingChat(false);
+    }
   };
 
   const handleTest = async () => {
@@ -320,41 +346,54 @@ export function SettingsModal({
           <div className="update-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Music2 size={15} color="#1db954" /> Auto-Detect Spotify (OAuth Web)
+                <Music2 size={15} color="#1db954" /> Sambungkan Akun Spotify
               </strong>
               <span className={`status-pill ${spotifyConnected ? 'playing' : 'paused'}`} style={{ padding: '2px 8px', fontSize: 10.5 }}>
-                {spotifyConnected ? 'Terhubung' : 'Belum terhubung'}
+                {spotifyConnected ? 'Aktif' : 'Belum'}
               </span>
             </div>
             <p className="hint">
-              Hubungkan akun Spotify langsung (read-only <em>currently-playing</em>, PKCE tanpa backend) agar <strong>Web otomatis mendeteksi lagu &amp; cover art</strong> dari HP/laptop mana pun!
+              Biar <strong>judul lagu, cover, &amp; lirik muncul otomatis</strong> di web saat kamu play lagu dari HP/laptop mana pun:
             </p>
             {!spotifyConnected ? (
               <>
-                <div className="field">
-                  <label htmlFor="spClientId">Spotify Client ID (gratis di developer.spotify.com)</label>
-                  <input
-                    id="spClientId"
-                    className="input mono"
-                    placeholder="Contoh: 8a1b2c3d4e5f..."
-                    value={spClientId}
-                    onChange={(e) => setSpClientId(e.target.value)}
-                  />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="hint" style={{ flex: 1, minWidth: 160 }}>
-                    Redirect URI: <code className="mono">{redirectUri}</code>
-                  </span>
-                  <button type="button" className="btn-secondary" style={{ height: 30, fontSize: 11.5 }} onClick={handleCopyRedirect}>
-                    <Copy size={12} /> Salin
-                  </button>
-                </div>
+                {!getEnvSpotifyClientId() && (
+                  <ol className="simple-steps">
+                    <li>Buka <strong>developer.spotify.com/dashboard</strong> → login Spotify → klik <strong>Create app</strong>.</li>
+                    <li>
+                      Isi nama bebas (misal <code>SpotRace</code>), tempel alamat ini ke kotak <strong>Redirect URI</strong>, centang <strong>Web API</strong> → <strong>Save</strong>:
+                      <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <code className="mono redirect-pill">{redirectUri}</code>
+                        <button type="button" className="btn-secondary" style={{ height: 28, padding: '0 9px', fontSize: 11.5 }} onClick={handleCopyRedirect}>
+                          <Copy size={11} /> Salin
+                        </button>
+                      </div>
+                    </li>
+                    <li>Klik <strong>Settings</strong> → salin <strong>Client ID</strong> → tempel di bawah. <em>(Buat teman: daftarkan emailnya di menu <strong>User Management</strong>.)</em></li>
+                    <li>Klik tombol hijau <strong>Login Spotify</strong> di bawah — beres!</li>
+                  </ol>
+                )}
+                {!getEnvSpotifyClientId() && (
+                  <div className="field">
+                    <label htmlFor="spClientId">Client ID Spotify</label>
+                    <input
+                      id="spClientId"
+                      className="input mono"
+                      placeholder="Tempel Client ID di sini..."
+                      value={spClientId}
+                      onChange={(e) => setSpClientId(e.target.value)}
+                    />
+                  </div>
+                )}
                 <button type="button" className="btn-primary" disabled={spBusy} onClick={handleSpotifyConnect}>
-                  <Music2 size={14} /> {spBusy ? 'Membuka Spotify...' : 'Hubungkan Akun Spotify'}
+                  <Music2 size={14} /> {spBusy ? 'Membuka Spotify...' : 'Login Spotify'}
                 </button>
               </>
             ) : (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="hint" style={{ color: '#5ee98c', flex: 1 }}>
+                  ✅ Tersambung — lagu &amp; lirik otomatis update setiap 10 detik.
+                </span>
                 <button
                   type="button"
                   className="btn-danger"
@@ -364,7 +403,7 @@ export function SettingsModal({
                     onToast?.('Koneksi Spotify diputus.');
                   }}
                 >
-                  Putuskan Spotify
+                  Putuskan
                 </button>
               </div>
             )}
@@ -381,7 +420,21 @@ export function SettingsModal({
                 </span>
               )}
             </div>
-            {tgLastError && tgStatus === 'error' && <p className="error-text">Status Bot: {tgLastError}</p>}
+            {tgLastError && (tgStatus === 'error' || tgLastError.includes('bukan')) && (
+              <p className="error-text">Status Bot: {tgLastError}</p>
+            )}
+            {nativeApp && tgStatus === 'polling' && (
+              <p className="hint" style={{ color: '#5ee98c' }}>
+                🟢 Bot aktif mendengarkan (cek #{tgPollCount})
+                {tgLastCommand ? ` · Perintah terakhir: "${tgLastCommand}"` : ''}
+                {tgLastFromChat ? ` · Dari: ${tgLastFromChat}` : ''}
+              </p>
+            )}
+            {!nativeApp && (
+              <p className="hint" style={{ color: '#fcd34d' }}>
+                Penting: balasan perintah bot (<code>/play</code>, <code>/status</code>, <code>/oled</code>) <strong>hanya jalan dari Companion APK di HP Android</strong>, bukan dari tab Web/Vercel.
+              </p>
+            )}
             {tgSuccessMsg && (
               <p className="hint" style={{ color: '#5ee98c', fontWeight: 700 }}>
                 ✅ {tgSuccessMsg}
@@ -407,14 +460,25 @@ export function SettingsModal({
               />
             </div>
             <div className="field">
-              <label htmlFor="tgChat">Chat ID (dari @userinfobot)</label>
-              <input
-                id="tgChat"
-                className="input mono"
-                placeholder="987654321"
-                value={form.chatId}
-                onChange={(e) => setForm((f) => ({ ...f, chatId: e.target.value }))}
-              />
+              <label htmlFor="tgChat">Chat ID (kirim /start ke bot kamu, lalu klik Deteksi Otomatis)</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  id="tgChat"
+                  className="input mono"
+                  placeholder="Contoh: 987654321"
+                  value={form.chatId}
+                  onChange={(e) => setForm((f) => ({ ...f, chatId: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ flex: 'none', height: 42 }}
+                  disabled={detectingChat}
+                  onClick={handleDetectChatId}
+                >
+                  {detectingChat ? '...' : 'Deteksi'}
+                </button>
+              </div>
             </div>
             <div className="form-grid-2">
               <div className="field">

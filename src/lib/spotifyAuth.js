@@ -234,6 +234,9 @@ export async function fetchSpotifyCurrentlyPlaying() {
     trackTitle: data.item.name || '',
     trackArtist: artists || 'Spotify',
     trackAlbum: data.item.album?.name || '',
-    trackThumb: thumb
+    trackThumb: thumb,
+    progressMs: Number(data.progress_ms) || 0,
+    durationMs: Number(data.item.duration_ms) || 0,
+    syncedAtMs: Date.now()
   };
 }

@@ -364,7 +364,7 @@ public class SpotMonitorService extends Service {
                     SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                     boolean remoteEnabled = prefs.getBoolean("remoteControlEnabled", true);
                     String botToken = cleanBotToken(prefs.getString("botToken", ""));
-                    String chatId = prefs.getString("chatId", "").trim();
+                    String chatId = prefs.getString("chatId", "").replaceAll("[^0-9-]", "");
 
                     if (!remoteEnabled || botToken.isEmpty() || chatId.isEmpty() || !isDeviceOnline()) {
                         SpotStateHolder.tgStatus = "idle";
@@ -402,6 +402,7 @@ public class SpotMonitorService extends Service {
 
                     SpotStateHolder.tgStatus = "polling";
                     SpotStateHolder.tgLastError = "";
+                    SpotStateHolder.tgPollCount += 1;
 
                     JSONObject root = new JSONObject(body);
                     if (!root.optBoolean("ok", false)) {
@@ -427,10 +428,18 @@ public class SpotMonitorService extends Service {
                             }
 
                             // Strict security: only accept commands from the configured owner Chat ID!
-                            if (!chatId.equals(fromChatId)) continue;
+                            SpotStateHolder.tgLastFromChat = fromChatId;
+                            if (!chatId.equals(fromChatId)) {
+                                SpotStateHolder.tgLastError = "Pesan masuk dari Chat ID " + fromChatId + " (bukan " + chatId + ").";
+                                SpotStateHolder.notifyListeners(this);
+                                continue;
+                            }
 
                             String text = msg.optString("text", "").trim();
                             if (!text.isEmpty()) {
+                                SpotStateHolder.tgLastCommand = text;
+                                SpotStateHolder.tgLastError = "";
+                                SpotStateHolder.notifyListeners(this);
                                 handleTelegramCommand(botToken, chatId, text, prefs);
                             }
                         }
