@@ -59,6 +59,16 @@ export async function openNotificationAccess() {
   await SpotMonitor.openNotificationAccessSettings();
 }
 
+export async function openAppInfoSettings() {
+  if (!isNativeAndroid()) return;
+  await SpotMonitor.openAppInfoSettings();
+}
+
+export async function sendMediaControl(action) {
+  if (!isNativeAndroid()) return { ok: false };
+  return SpotMonitor.mediaControl({ action });
+}
+
 export async function requestBatteryOptimizationExemption() {
   if (!isNativeAndroid()) return;
   await SpotMonitor.requestIgnoreBatteryOptimizations();

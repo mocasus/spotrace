@@ -4,6 +4,7 @@ import { checkForApkUpdate, getInstalledVersion, openApkDownload, RELEASE_APK_UR
 import { APP_VERSION } from '../lib/appVersion';
 import {
   isNativeAndroid,
+  openAppInfoSettings,
   openNotificationAccess,
   requestBatteryOptimizationExemption,
   testTelegramAlert
@@ -66,6 +67,7 @@ export function SettingsModal({
       chatId: form.chatId.trim(),
       stopAlertSec: Math.max(20, Math.min(900, Number(form.stopAlertSec) || 60)),
       tempAlertC: Math.max(36, Math.min(50, Number(form.tempAlertC) || 42)),
+      autoResumeDelaySec: Math.max(15, Math.min(300, Number(form.autoResumeDelaySec) || 25)),
       dailyGoalMin: Math.max(30, Math.min(1440, Number(form.dailyGoalMin) || 600)),
       oledDimOpacity: Math.max(0.25, Math.min(1, Number(form.oledDimOpacity) || 0.72))
     });
@@ -218,15 +220,48 @@ export function SettingsModal({
                 Aktifkan akses notifikasi agar APK bisa membaca status Spotify Free (tanpa Premium &amp; tanpa root), dan matikan optimasi baterai agar tidak di-kill Android.
               </p>
               <div className="perm-grid">
+                <button type="button" className="btn-secondary" onClick={() => openAppInfoSettings()}>
+                  1. Buka Info Aplikasi (⋮)
+                </button>
                 <button type="button" className="btn-secondary" onClick={() => openNotificationAccess()}>
-                  Izin Akses Notifikasi
+                  2. Izin Akses Notifikasi
                 </button>
                 <button type="button" className="btn-secondary" onClick={() => requestBatteryOptimizationExemption()}>
-                  Bebas Optimasi Baterai
+                  3. Bebas Optimasi Baterai
                 </button>
               </div>
+              <p className="hint" style={{ color: '#fcd34d' }}>
+                Jika toggle Akses Notifikasi terkunci <strong>&ldquo;Demi keamanan&rdquo;</strong>: buka <strong>Info Aplikasi</strong> → ketuk <strong>⋮</strong> di pojok kanan atas → pilih <strong>Izinkan setelan terbatas</strong> → kembali ke Akses Notifikasi.
+              </p>
             </div>
           )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <RefreshCw size={15} color="#1db954" /> Auto-Resume Guard 24/7
+            </strong>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.autoResumeEnabled !== false}
+                onChange={(e) => setForm((f) => ({ ...f, autoResumeEnabled: e.target.checked }))}
+              />
+              Otomatis kirim sinyal Play (MediaSession) saat lagu berhenti padahal online &amp; suhu aman
+            </label>
+            <div className="field">
+              <label htmlFor="arDelay">Jeda sebelum auto-resume (detik)</label>
+              <input
+                id="arDelay"
+                className="input num"
+                type="number"
+                min={15}
+                max={300}
+                value={form.autoResumeDelaySec ?? 25}
+                onChange={(e) => setForm((f) => ({ ...f, autoResumeDelaySec: e.target.value }))}
+              />
+              <span className="hint">Cooldown aman 60 detik. Otomatis berhenti mencoba jika HP offline atau suhu baterai ≥ batas panas. Tidak mem-bypass iklan/DRM.</span>
+            </div>
+          </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>

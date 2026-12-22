@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   isNativeAndroid,
+  openAppInfoSettings,
   openNotificationAccess,
   requestBatteryOptimizationExemption
 } from '../lib/nativeBridge';
@@ -100,6 +101,28 @@ export function OnboardingModal({
                 onClick={() => openNotificationAccess()}
               >
                 Buka Izin Akses Notifikasi
+              </button>
+            )}
+          </div>
+
+          <div className="onb-perm-card restricted-tip">
+            <div className="onb-perm-top">
+              <div>
+                <strong>Terkunci tulisan &ldquo;Demi keamanan&rdquo;? (Android 13/14/15)</strong>
+                <span>
+                  1. Ketuk <strong>Buka Info Aplikasi</strong> di bawah<br />
+                  2. Tekan ikon <strong>⋮ (pojok kanan atas)</strong> → <strong>Izinkan setelan terbatas</strong><br />
+                  3. Kembali ke <strong>Akses Notifikasi</strong> → nyalakan toggle!
+                </span>
+              </div>
+            </div>
+            {nativeApp && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => openAppInfoSettings()}
+              >
+                Buka Info Aplikasi (⋮ Izinkan Setelan Terbatas)
               </button>
             )}
           </div>

@@ -1193,3 +1193,300 @@ button:disabled {
   display: inline-flex;
   gap: 8px;
 }
+
+.restricted-tip {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+/* ===========================
+   Premium Motion & Ambient FX
+   (GPU transform/opacity only)
+   =========================== */
+.app-shell {
+  position: relative;
+  z-index: 1;
+}
+
+.ambient-aurora {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.aurora-blob {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(84px);
+  opacity: 0.16;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 700ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.aurora-blob.a1 {
+  width: 440px;
+  height: 440px;
+  top: -140px;
+  left: -100px;
+  background: radial-gradient(circle, #1db954 0%, transparent 70%);
+  animation: auroraDrift1 14s ease-in-out infinite alternate;
+}
+
+.aurora-blob.a2 {
+  width: 380px;
+  height: 380px;
+  bottom: -140px;
+  right: -80px;
+  background: radial-gradient(circle, #0ea5e9 0%, transparent 70%);
+  opacity: 0.1;
+  animation: auroraDrift2 18s ease-in-out infinite alternate;
+}
+
+.app-shell.is-live .aurora-blob.a1 {
+  opacity: 0.28;
+}
+
+.app-shell.is-live .aurora-blob.a2 {
+  opacity: 0.16;
+}
+
+@keyframes auroraDrift1 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(54px, 34px, 0) scale(1.14); }
+}
+
+@keyframes auroraDrift2 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-44px, -28px, 0) scale(1.12); }
+}
+
+/* Card & modal entrances */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.anim-in {
+  animation: riseIn 420ms var(--ease-out) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+.card {
+  position: relative;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: border-color 240ms var(--ease-out), box-shadow 260ms var(--ease-out);
+}
+
+.hero-card.live-glow {
+  border-color: rgba(29, 185, 84, 0.34);
+  box-shadow: 0 0 0 1px rgba(29, 185, 84, 0.1), 0 18px 42px -24px rgba(29, 185, 84, 0.45);
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.modal-card {
+  animation: modalPop 260ms var(--ease-out) both;
+}
+
+/* Vinyl spin & Now Playing polish */
+.now-playing-box.playing {
+  border-color: rgba(29, 185, 84, 0.28);
+  background: linear-gradient(135deg, rgba(29, 185, 84, 0.08), var(--surface-2));
+}
+
+@keyframes vinylSpin {
+  to { transform: rotate(360deg); }
+}
+
+.disc.spin-vinyl {
+  border-color: rgba(29, 185, 84, 0.45);
+  box-shadow: 0 0 18px rgba(29, 185, 84, 0.26);
+  animation: vinylSpin 10s linear infinite;
+}
+
+/* 5-bar live audio equalizer */
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 22px;
+  flex: none;
+  padding-right: 2px;
+}
+
+.eq-bars span {
+  width: 3px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transform-origin: bottom center;
+}
+
+.eq-bars.on span {
+  background: var(--brand);
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+
+.eq-bars.on span:nth-child(1) { animation-duration: 0.78s; animation-delay: 0s; }
+.eq-bars.on span:nth-child(2) { animation-duration: 0.64s; animation-delay: 0.14s; }
+.eq-bars.on span:nth-child(3) { animation-duration: 0.92s; animation-delay: 0.08s; }
+.eq-bars.on span:nth-child(4) { animation-duration: 0.72s; animation-delay: 0.22s; }
+.eq-bars.on span:nth-child(5) { animation-duration: 0.85s; animation-delay: 0.05s; }
+
+@keyframes eqBounce {
+  0%, 100% { height: 5px; opacity: 0.65; }
+  50% { height: 21px; opacity: 1; }
+}
+
+/* Mini 3-bar equalizer inside leaderboard Live pill */
+.eq-mini {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.eq-mini i {
+  display: block;
+  width: 2px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: eqMini 0.75s ease-in-out infinite;
+}
+
+.eq-mini i:nth-child(2) { animation-delay: 0.15s; animation-duration: 0.62s; }
+.eq-mini i:nth-child(3) { animation-delay: 0.3s; animation-duration: 0.82s; }
+
+@keyframes eqMini {
+  0%, 100% { height: 3px; }
+  50% { height: 10px; }
+}
+
+/* Shimmer sweep on active progress bars */
+.bar-fill.shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.bar-fill.shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.4) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: barShimmer 2.4s var(--ease-out) infinite;
+}
+
+@keyframes barShimmer {
+  0% { transform: translateX(-100%); }
+  60%, 100% { transform: translateX(100%); }
+}
+
+/* Leader radar pulse ring */
+.lb-rank.leader-pulse {
+  position: relative;
+}
+
+.lb-rank.leader-pulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(245, 158, 11, 0.65);
+  animation: leaderRing 2.2s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes leaderRing {
+  0% { transform: scale(1); opacity: 0.75; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+
+/* Mini remote media controls */
+.media-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-btn {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 120ms var(--ease-out), border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+}
+
+.media-btn.primary {
+  flex: 1;
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: #5ee98c;
+}
+
+.media-btn:active {
+  transform: scale(0.95);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .media-btn:hover {
+    border-color: var(--brand-border);
+    background: var(--surface-2);
+  }
+  .media-btn.primary:hover {
+    background: rgba(29, 185, 84, 0.22);
+  }
+}
+
+/* Toast pop */
+@keyframes toastPop {
+  from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+.toast {
+  animation: toastPop 240ms var(--ease-out) both;
+}
+
+/* Reduced motion overrides */
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob,
+  .anim-in,
+  .modal-card,
+  .disc.spin-vinyl,
+  .eq-bars.on span,
+  .eq-mini i,
+  .bar-fill.shimmer::after,
+  .lb-rank.leader-pulse::after,
+  .toast {
+    animation: none !important;
+  }
+}

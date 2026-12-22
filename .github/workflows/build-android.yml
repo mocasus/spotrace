@@ -49,8 +49,8 @@ jobs:
 
       - name: Add Android platform & inject native SpotMonitor service
         env:
-          APP_VERSION: "1.2.0"
-          APP_VERSION_CODE: "3"
+          APP_VERSION: "1.3.0"
+          APP_VERSION_CODE: "4"
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -58,6 +58,9 @@ jobs:
           npx cap sync android
           mkdir -p android/app/src/main/java/id/spotrace/companion
           cp native-android/java/*.java android/app/src/main/java/id/spotrace/companion/
+          # Replace default Capacitor icons with custom SpotRace icons
+          find android/app/src/main/res/mipmap-* -name "ic_launcher*.webp" -delete 2>/dev/null || true
+          cp -r native-android/res/* android/app/src/main/res/
           python3 native-android/patch_manifest.py
           python3 native-android/patch_gradle.py
           chmod +x android/gradlew
@@ -106,17 +109,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: SpotRace Companion APK v1.2.0
+          name: SpotRace Companion APK v1.3.0
           body: |
-            <!-- version:1.2.0+3 -->
-            File APK **SpotRace Companion v1.2.0** (Release Signed — update langsung via In-App OTA!).
+            <!-- version:1.3.0+4 -->
+            File APK **SpotRace Companion v1.3.0** (Release Signed — update langsung via In-App OTA!).
 
-            ### Yang Baru di v1.2.0
-            - **Tutorial Onboarding Interaktif (4 Langkah)**: muncul otomatis saat install pertama kali + tombol `?` di Topbar (status izin notifikasi live, tombol 1-tap buka izin Android, panduan Telegram, & tips standby 24/7)
-            - **Target Harian (Pace Tracker)**: progress bar menit harian + estimasi jam selesai
-            - **Alert "Disalip Teman!"**: notifikasi di app + Telegram otomatis saat peringkat kamu disalip teman di leaderboard
-            - **Grafik Menit 7 Hari + Top 5 Lagu & Artis Room**: analitik langsung dari `track_logs`
-            - **Thermal Guard Auto-Dim & Skor Uptime %**: layar Mode OLED otomatis meredup saat suhu `>= 39°C` + pantau persentase uptime & jumlah putus harian
+            ### Yang Baru di v1.3.0
+            - **Ikon Aplikasi Baru**: ikon racing-arc emerald `#1DB954` di atas obsidian `#0B110F` (adaptive icon + web favicon)
+            - **Fix Izin Notifikasi "Demi Keamanan" (Android 13/14/15)**: tombol 1-tap `Info Aplikasi (⋮)` & panduan langkah demi langkah membuka *Izinkan setelan terbatas (Allow restricted settings)*
+            - **Auto-Resume Guard 24/7 + Remote Kontrol Media**: watchdog aman berbasis `MediaSession` (terinspirasi pola `SpotifyQuiet` & `androidx/media`) dengan jeda & cooldown 60 detik, otomatis berhenti jika HP offline/panas, plus tombol `Prev / Play-Pause / Next`
+            - **Polish UI/UX & Animasi GPU**: ambient aurora glow, spinning vinyl disc, live 5-bar equalizer, shimmer bar target/leaderboard, radar pulse `#1`, & transisi staggered halus (ramah `prefers-reduced-motion`)
           files: SpotRace.apk
           make_latest: "true"
         env:

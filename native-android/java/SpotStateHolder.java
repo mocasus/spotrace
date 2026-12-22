@@ -1,6 +1,11 @@
 package id.spotrace.companion;
 
 import android.content.Context;
+import android.media.AudioManager;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.view.KeyEvent;
+
 import com.getcapacitor.JSObject;
 
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -22,6 +27,9 @@ public final class SpotStateHolder {
     public static volatile double batteryTempC = 30.0;
     public static volatile boolean isCharging = false;
     public static volatile long lastPlayingAtMs = 0L;
+    public static volatile MediaSession.Token spotifyToken = null;
+    public static volatile int autoResumeCount = 0;
+    public static volatile long lastAutoResumeAtMs = 0L;
 
     private SpotStateHolder() {}
 
@@ -43,6 +51,62 @@ public final class SpotStateHolder {
         return enabled != null && enabled.contains(pkg);
     }
 
+    public static boolean sendMediaAction(Context ctx, String action) {
+        if (ctx == null || action == null) return false;
+        try {
+            MediaSession.Token tok = spotifyToken;
+            if (tok != null) {
+                MediaController mc = new MediaController(ctx, tok);
+                MediaController.TransportControls tc = mc.getTransportControls();
+                switch (action) {
+                    case "play":
+                        tc.play();
+                        return true;
+                    case "pause":
+                        tc.pause();
+                        return true;
+                    case "next":
+                        tc.skipToNext();
+                        return true;
+                    case "prev":
+                        tc.skipToPrevious();
+                        return true;
+                    default:
+                        break;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Fallback: standard Android Bluetooth-style media key event
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            int keyCode;
+            switch (action) {
+                case "play":
+                    keyCode = KeyEvent.KEYCODE_MEDIA_PLAY;
+                    break;
+                case "pause":
+                    keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE;
+                    break;
+                case "next":
+                    keyCode = KeyEvent.KEYCODE_MEDIA_NEXT;
+                    break;
+                case "prev":
+                    keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                    break;
+                default:
+                    return false;
+            }
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static JSObject toJSObject(Context ctx) {
         JSObject obj = new JSObject();
         obj.put("serviceRunning", serviceRunning);
@@ -55,6 +119,8 @@ public final class SpotStateHolder {
         obj.put("batteryPct", batteryPct);
         obj.put("batteryTempC", Math.round(batteryTempC * 10.0) / 10.0);
         obj.put("isCharging", isCharging);
+        obj.put("autoResumeCount", autoResumeCount);
+        obj.put("lastAutoResumeAtMs", lastAutoResumeAtMs);
         return obj;
     }
 

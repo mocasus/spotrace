@@ -10,9 +10,12 @@ import {
   Headphones,
   HelpCircle,
   Moon,
+  Pause,
   Play,
   RefreshCw,
   Settings,
+  SkipBack,
+  SkipForward,
   Square,
   Target,
   Thermometer,
@@ -46,6 +49,8 @@ import {
   configureSpotAlerts,
   getSpotStatus,
   isNativeAndroid,
+  openAppInfoSettings,
+  sendMediaControl,
   sendTelegramMessage,
   startSpotMonitorService,
   stopSpotMonitorService,
@@ -81,7 +86,8 @@ const DEFAULT_LIVE = {
   trackAlbum: '',
   batteryPct: 100,
   batteryTempC: 32.0,
-  isCharging: false
+  isCharging: false,
+  autoResumeCount: 0
 };
 
 export function App() {
@@ -132,6 +138,8 @@ export function App() {
         stopAlertSec: Number(nextAlerts.stopAlertSec) || 60,
         tempAlertC: Number(nextAlerts.tempAlertC) || 42,
         notifyRecovery: nextAlerts.notifyRecovery !== false,
+        autoResumeEnabled: nextAlerts.autoResumeEnabled !== false,
+        autoResumeDelaySec: Number(nextAlerts.autoResumeDelaySec) || 25,
         displayName: currentProfile?.displayName || 'SpotRace'
       }).catch(() => {});
     },
@@ -478,8 +486,13 @@ export function App() {
   const uptimePct = uptime.totalTicks > 0 ? Math.round((uptime.playingTicks / uptime.totalTicks) * 100) : 100;
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
+    <div className={`app-shell ${myStatus === 'playing' ? 'is-live' : ''}`}>
+      <div className="ambient-aurora" aria-hidden="true">
+        <span className="aurora-blob a1" />
+        <span className="aurora-blob a2" />
+      </div>
+
+      <header className="topbar anim-in" style={{ '--delay': '0ms' }}>
         <div className="brand">
           <div className="brand-mark">
             <Headphones size={20} strokeWidth={2.2} />
@@ -566,19 +579,24 @@ export function App() {
       )}
 
       {nativeApp && !live.hasNotificationAccess && (
-        <div className="notice-bar">
+        <div className="notice-bar anim-in" style={{ '--delay': '40ms' }}>
           <span>
-            <strong>Izin Akses Notifikasi belum aktif.</strong> Buka Pengaturan Guard → aktifkan agar APK bisa membaca lagu dari Spotify Free.
+            <strong>Izin Notifikasi belum aktif.</strong> Jika terkunci <em>&ldquo;Demi keamanan&rdquo;</em>: buka <strong>Info Aplikasi → ⋮ → Izinkan setelan terbatas</strong>, lalu aktifkan Akses Notifikasi.
           </span>
-          <button type="button" className="btn-secondary" style={{ height: 32 }} onClick={() => setSettingsOpen(true)}>
-            Buka Izin
-          </button>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-secondary" style={{ height: 32 }} onClick={() => openAppInfoSettings()}>
+              Info Aplikasi (⋮)
+            </button>
+            <button type="button" className="btn-primary" style={{ height: 32 }} onClick={() => setTutorialOpen(true)}>
+              Panduan
+            </button>
+          </div>
         </div>
       )}
 
       <main className="dashboard-grid">
         {/* Left: Status HP & Now Playing */}
-        <section className="card">
+        <section className={`card hero-card anim-in ${myStatus === 'playing' ? 'live-glow' : ''}`} style={{ '--delay': '80ms' }}>
           <div className="card-head">
             <h2 className="card-title">
               <Activity size={17} color="#1db954" />
@@ -590,9 +608,9 @@ export function App() {
             </span>
           </div>
 
-          <div className="now-playing-box">
-            <div className="disc">
-              <Disc3 size={26} />
+          <div className={`now-playing-box ${myStatus === 'playing' ? 'playing' : ''}`}>
+            <div className={`disc ${myStatus === 'playing' ? 'spin-vinyl' : ''}`}>
+              <Disc3 size={28} />
             </div>
             <div className="np-meta">
               <div className="np-title">{live.trackTitle || (live.isPlaying ? 'Spotify sedang memutar' : 'Belum ada lagu diputar')}</div>
@@ -600,7 +618,45 @@ export function App() {
                 {live.trackArtist || (nativeApp ? 'Putar lagu di app resmi Spotify HP ini' : 'Gunakan tombol simulasi di bawah untuk tes')}
               </div>
             </div>
+            <div className={`eq-bars ${myStatus === 'playing' ? 'on' : ''}`} aria-hidden="true">
+              <span /><span /><span /><span /><span />
+            </div>
           </div>
+
+          {nativeApp && (
+            <div className="media-controls">
+              <button
+                type="button"
+                className="media-btn"
+                title="Lagu sebelumnya"
+                onClick={() => sendMediaControl('prev').then(() => showToast('⏮ Sebelumnya'))}
+              >
+                <SkipBack size={16} />
+              </button>
+              <button
+                type="button"
+                className="media-btn primary"
+                title={myStatus === 'playing' ? 'Pause' : 'Play / Resume'}
+                onClick={() => {
+                  const act = myStatus === 'playing' ? 'pause' : 'play';
+                  sendMediaControl(act).then((r) =>
+                    showToast(r?.ok ? (act === 'play' ? '▶ Mengirim Play...' : '⏸ Mengirim Pause...') : 'Buka Spotify dulu sekali')
+                  );
+                }}
+              >
+                {myStatus === 'playing' ? <Pause size={17} /> : <Play size={17} />}
+                <span>{myStatus === 'playing' ? 'Pause' : 'Play / Resume'}</span>
+              </button>
+              <button
+                type="button"
+                className="media-btn"
+                title="Lagu berikutnya"
+                onClick={() => sendMediaControl('next').then(() => showToast('⏭ Berikutnya'))}
+              >
+                <SkipForward size={16} />
+              </button>
+            </div>
+          )}
 
           <div className="metrics-row">
             <div className="metric-box">
@@ -631,7 +687,7 @@ export function App() {
               </span>
             </div>
             <div className="bar-track" style={{ height: 8 }}>
-              <div className="bar-fill" style={{ width: `${goalPct}%` }} />
+              <div className={`bar-fill ${myStatus === 'playing' ? 'shimmer' : ''}`} style={{ width: `${goalPct}%` }} />
             </div>
             <div className="pace-foot num">
               <span>
@@ -659,7 +715,7 @@ export function App() {
             </span>
             {nativeApp && (
               <span className="small-pill brand">
-                {live.serviceRunning ? 'Guard 24/7 Aktif' : 'Guard Standby'}
+                {live.serviceRunning ? `Guard 24/7${live.autoResumeCount > 0 ? ` · ${live.autoResumeCount}× auto-resume` : ''}` : 'Guard Standby'}
               </span>
             )}
           </div>
@@ -682,7 +738,7 @@ export function App() {
         </section>
 
         {/* Right: Live Leaderboard */}
-        <section className="card">
+        <section className="card anim-in" style={{ '--delay': '130ms' }}>
           <div className="card-head">
             <h2 className="card-title">
               <Trophy size={17} color="#f59e0b" />
@@ -714,13 +770,17 @@ export function App() {
               return (
                 <div key={m.id} className={`lb-row ${isMe ? 'me' : ''}`}>
                   <div className="lb-top">
-                    <div className={`lb-rank ${idx === 0 ? 'r1' : ''} num`}>#{idx + 1}</div>
+                    <div className={`lb-rank ${idx === 0 ? 'r1 leader-pulse' : ''} num`}>#{idx + 1}</div>
                     <div className="lb-info">
                       <div className="lb-name">
                         <span>{m.display_name}</span>
                         {isMe && <span className="small-pill brand">Kamu</span>}
                         <span className={`status-pill ${playing ? 'playing' : !fresh || !m.is_online ? 'offline' : 'paused'}`} style={{ padding: '1px 7px', fontSize: 10.5 }}>
-                          <span className={`dot ${playing ? 'pulse' : ''}`} />
+                          {playing ? (
+                            <span className="eq-mini" aria-hidden="true"><i /><i /><i /></span>
+                          ) : (
+                            <span className="dot" />
+                          )}
                           {playing ? 'Live' : !fresh ? 'Stale' : !m.is_online ? 'Offline' : 'Idle'}
                         </span>
                       </div>
@@ -736,7 +796,7 @@ export function App() {
                     </div>
                   </div>
                   <div className="bar-track">
-                    <div className={`bar-fill ${isMe ? '' : 'other'}`} style={{ width: `${pct}%` }} />
+                    <div className={`bar-fill ${isMe ? '' : 'other'} ${idx === 0 && playing ? 'shimmer' : ''}`} style={{ width: `${pct}%` }} />
                   </div>
                 </div>
               );

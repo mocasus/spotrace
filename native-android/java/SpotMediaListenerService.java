@@ -5,8 +5,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -25,16 +27,27 @@ public class SpotMediaListenerService extends NotificationListenerService {
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (sbn == null || !SPOTIFY_PKG.equals(sbn.getPackageName())) return;
-        if (!refreshFromSessions()) {
-            // Fallback: read basic metadata from Spotify notification extras
-            Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
-            if (extras != null) {
-                CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
-                CharSequence text = extras.getCharSequence(Notification.EXTRA_TEXT);
-                if (title != null) SpotStateHolder.trackTitle = title.toString();
-                if (text != null) SpotStateHolder.trackArtist = text.toString();
-                SpotStateHolder.notifyListeners(this);
+
+        // Also capture MediaSession.Token from Notification.EXTRA_MEDIA_SESSION when available
+        Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
+        if (extras != null) {
+            try {
+                MediaSession.Token token = Build.VERSION.SDK_INT >= 33
+                    ? extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token.class)
+                    : extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                if (token != null) {
+                    SpotStateHolder.spotifyToken = token;
+                }
+            } catch (Exception ignored) {
             }
+        }
+
+        if (!refreshFromSessions() && extras != null) {
+            CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence text = extras.getCharSequence(Notification.EXTRA_TEXT);
+            if (title != null) SpotStateHolder.trackTitle = title.toString();
+            if (text != null) SpotStateHolder.trackArtist = text.toString();
+            SpotStateHolder.notifyListeners(this);
         }
     }
 
@@ -55,6 +68,8 @@ public class SpotMediaListenerService extends NotificationListenerService {
             for (MediaController mc : controllers) {
                 if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
                 foundSpotify = true;
+                SpotStateHolder.spotifyToken = mc.getSessionToken();
+
                 PlaybackState ps = mc.getPlaybackState();
                 boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
                 SpotStateHolder.isPlaying = playing;

@@ -294,8 +294,28 @@ public class SpotMonitorPlugin extends Plugin {
         ed.putInt("stopAlertSec", call.getInt("stopAlertSec", 60));
         ed.putFloat("tempAlertC", call.getDouble("tempAlertC", 42.0).floatValue());
         ed.putBoolean("notifyRecovery", call.getBoolean("notifyRecovery", true));
+        ed.putBoolean("autoResumeEnabled", call.getBoolean("autoResumeEnabled", true));
+        ed.putInt("autoResumeDelaySec", Math.max(15, Math.min(300, call.getInt("autoResumeDelaySec", 25))));
         ed.putString("displayName", call.getString("displayName", "SpotRace"));
         ed.apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void mediaControl(PluginCall call) {
+        String action = call.getString("action", "play");
+        boolean ok = SpotStateHolder.sendMediaAction(getContext(), action);
+        JSObject res = new JSObject();
+        res.put("ok", ok);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openAppInfoSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(intent);
         call.resolve();
     }
 

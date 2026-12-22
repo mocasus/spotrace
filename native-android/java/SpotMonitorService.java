@@ -44,6 +44,7 @@ public class SpotMonitorService extends Service {
     private static final String SPOTIFY_PKG = "com.spotify.music";
     private static final long TICK_MS = 10000L;
     private static final long ALERT_COOLDOWN_MS = 5 * 60 * 1000L;
+    private static final long AUTO_RESUME_COOLDOWN_MS = 60 * 1000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
@@ -144,9 +145,29 @@ public class SpotMonitorService extends Service {
         int stopAlertSec = prefs.getInt("stopAlertSec", 60);
         double tempAlertC = prefs.getFloat("tempAlertC", 42f);
         boolean notifyRecovery = prefs.getBoolean("notifyRecovery", true);
+        boolean autoResumeEnabled = prefs.getBoolean("autoResumeEnabled", true);
+        int autoResumeDelaySec = Math.max(15, prefs.getInt("autoResumeDelaySec", 25));
         String displayName = prefs.getString("displayName", "SpotRace");
 
         long now = System.currentTimeMillis();
+
+        // Safe MediaSession Auto-Resume Watchdog (standard Bluetooth-style PLAY key; online & cool temp only)
+        if (autoResumeEnabled
+            && online
+            && !SpotStateHolder.isPlaying
+            && SpotStateHolder.batteryTempC < tempAlertC
+            && SpotStateHolder.hasNotificationAccess(this)) {
+            if (stoppedSinceMs == 0L) stoppedSinceMs = now;
+            long downSec = (now - stoppedSinceMs) / 1000L;
+            if (downSec >= autoResumeDelaySec && now - SpotStateHolder.lastAutoResumeAtMs >= AUTO_RESUME_COOLDOWN_MS) {
+                boolean sent = SpotStateHolder.sendMediaAction(this, "play");
+                if (sent) {
+                    SpotStateHolder.autoResumeCount += 1;
+                    SpotStateHolder.lastAutoResumeAtMs = now;
+                    SpotStateHolder.notifyListeners(this);
+                }
+            }
+        }
 
         // Notification status line
         String statusLine = !online
@@ -221,6 +242,7 @@ public class SpotMonitorService extends Service {
             for (MediaController mc : controllers) {
                 if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
                 found = true;
+                SpotStateHolder.spotifyToken = mc.getSessionToken();
                 PlaybackState ps = mc.getPlaybackState();
                 boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
                 SpotStateHolder.isPlaying = playing;

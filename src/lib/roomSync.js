@@ -16,6 +16,8 @@ export const DEFAULT_ALERTS = {
   tempAlertC: 42,
   notifyRecovery: true,
   notifyOvertake: true,
+  autoResumeEnabled: true,
+  autoResumeDelaySec: 25,
   dailyGoalMin: 600,
   oledDimOpacity: 0.72
 };
