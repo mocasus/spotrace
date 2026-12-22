@@ -52,7 +52,6 @@ public class SpotMonitorService extends Service {
     private static final long ALERT_COOLDOWN_MS = 5 * 60 * 1000L;
     private static final long AUTO_RESUME_COOLDOWN_MS = 60 * 1000L;
 
-    private static final String SPOTIFY_PKG = "com.spotify.music";
     private static final String SPOTIFY_LITE_PKG = "com.spotify.lite";
     private static final String SPOTIFY_META_CHANGED = "com.spotify.music.metadatachanged";
     private static final String SPOTIFY_PLAYBACK_CHANGED = "com.spotify.music.playbackstatechanged";
