@@ -52,10 +52,13 @@ public class SpotMonitorService extends Service {
     private static final long ALERT_COOLDOWN_MS = 5 * 60 * 1000L;
     private static final long AUTO_RESUME_COOLDOWN_MS = 60 * 1000L;
 
-    // Official Spotify Android Device Broadcast Status actions (needs ZERO Restricted Settings!)
+    private static final String SPOTIFY_PKG = "com.spotify.music";
+    private static final String SPOTIFY_LITE_PKG = "com.spotify.lite";
     private static final String SPOTIFY_META_CHANGED = "com.spotify.music.metadatachanged";
     private static final String SPOTIFY_PLAYBACK_CHANGED = "com.spotify.music.playbackstatechanged";
     private static final String SPOTIFY_QUEUE_CHANGED = "com.spotify.music.queuechanged";
+    private static final String ANDROID_META_CHANGED = "com.android.music.metachanged";
+    private static final String ANDROID_PLAYSTATE_CHANGED = "com.android.music.playstatechanged";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
@@ -91,21 +94,26 @@ public class SpotMonitorService extends Service {
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
+            String id = intent.getStringExtra("id");
+            boolean isSpotifyAction = action.startsWith("com.spotify.");
+            boolean isSpotifyId = id != null && id.toLowerCase(Locale.US).contains("spotify");
+            if (!isSpotifyAction && !isSpotifyId) return;
+
             SpotStateHolder.lastBroadcastAtMs = System.currentTimeMillis();
             SpotStateHolder.detectionSource = "broadcast";
 
-            if (SPOTIFY_META_CHANGED.equals(action)) {
+            if (SPOTIFY_META_CHANGED.equals(action) || ANDROID_META_CHANGED.equals(action)) {
                 String track = intent.getStringExtra("track");
                 String artist = intent.getStringExtra("artist");
                 String album = intent.getStringExtra("album");
-                if (track != null) SpotStateHolder.trackTitle = track;
-                if (artist != null) SpotStateHolder.trackArtist = artist;
-                if (album != null) SpotStateHolder.trackAlbum = album;
-            } else if (SPOTIFY_PLAYBACK_CHANGED.equals(action)) {
-                boolean playing = intent.getBooleanExtra("playing", false);
-                SpotStateHolder.isPlaying = playing;
-                if (playing) {
-                    SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+                if (track != null && !track.trim().isEmpty()) SpotStateHolder.trackTitle = track.trim();
+                if (artist != null && !artist.trim().isEmpty()) SpotStateHolder.trackArtist = artist.trim();
+                if (album != null && !album.trim().isEmpty()) SpotStateHolder.trackAlbum = album.trim();
+            } else if (SPOTIFY_PLAYBACK_CHANGED.equals(action) || ANDROID_PLAYSTATE_CHANGED.equals(action)) {
+                if (intent.hasExtra("playing")) {
+                    boolean playing = intent.getBooleanExtra("playing", false);
+                    SpotStateHolder.isPlaying = playing;
+                    if (playing) SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
                 }
             }
             SpotStateHolder.notifyListeners(context);
@@ -145,6 +153,8 @@ public class SpotMonitorService extends Service {
         spFilter.addAction(SPOTIFY_META_CHANGED);
         spFilter.addAction(SPOTIFY_PLAYBACK_CHANGED);
         spFilter.addAction(SPOTIFY_QUEUE_CHANGED);
+        spFilter.addAction(ANDROID_META_CHANGED);
+        spFilter.addAction(ANDROID_PLAYSTATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(spotifyBroadcastReceiver, spFilter, Context.RECEIVER_EXPORTED);
         } else {
@@ -196,12 +206,16 @@ public class SpotMonitorService extends Service {
         if (SpotStateHolder.hasNotificationAccess(this)) {
             pollSpotifyMediaSession();
         } else if (!SpotStateHolder.hasBroadcastSignal()) {
-            // Safe coarse fallback: check if any audio stream is actively playing
+            // Fixed coarse fallback: update BOTH true and false accurately!
             try {
                 AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                if (am != null && am.isMusicActive()) {
-                    SpotStateHolder.isPlaying = true;
-                    SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+                if (am != null) {
+                    boolean musicActive = am.isMusicActive();
+                    SpotStateHolder.isPlaying = musicActive;
+                    SpotStateHolder.detectionSource = "audio_fallback";
+                    if (musicActive) {
+                        SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -305,22 +319,35 @@ public class SpotMonitorService extends Service {
             List<MediaController> controllers = mgr.getActiveSessions(cn);
             boolean found = false;
             for (MediaController mc : controllers) {
-                if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
+                String pkg = mc.getPackageName();
+                if (!SPOTIFY_PKG.equals(pkg) && !SPOTIFY_LITE_PKG.equals(pkg)) continue;
                 found = true;
                 SpotStateHolder.spotifyToken = mc.getSessionToken();
                 SpotStateHolder.detectionSource = "media_session";
                 PlaybackState ps = mc.getPlaybackState();
-                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+                boolean playing = ps != null && (
+                    ps.getState() == PlaybackState.STATE_PLAYING
+                    || ps.getState() == PlaybackState.STATE_BUFFERING
+                );
                 SpotStateHolder.isPlaying = playing;
                 if (playing) SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
                 MediaMetadata meta = mc.getMetadata();
                 if (meta != null) {
                     String title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
+                    if (title == null || title.trim().isEmpty()) {
+                        title = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+                    }
                     String artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    if (artist == null || artist.trim().isEmpty()) {
+                        artist = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+                    }
+                    if (artist == null || artist.trim().isEmpty()) {
+                        artist = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+                    }
                     String album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM);
-                    if (title != null) SpotStateHolder.trackTitle = title;
-                    if (artist != null) SpotStateHolder.trackArtist = artist;
-                    if (album != null) SpotStateHolder.trackAlbum = album;
+                    if (title != null && !title.trim().isEmpty()) SpotStateHolder.trackTitle = title.trim();
+                    if (artist != null && !artist.trim().isEmpty()) SpotStateHolder.trackArtist = artist.trim();
+                    if (album != null && !album.trim().isEmpty()) SpotStateHolder.trackAlbum = album.trim();
                 }
                 break;
             }

@@ -66,23 +66,37 @@ public class SpotMediaListenerService extends NotificationListenerService {
             boolean foundSpotify = false;
 
             for (MediaController mc : controllers) {
-                if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
+                String pkg = mc.getPackageName();
+                if (!SPOTIFY_PKG.equals(pkg) && !"com.spotify.lite".equals(pkg)) continue;
                 foundSpotify = true;
                 SpotStateHolder.spotifyToken = mc.getSessionToken();
+                SpotStateHolder.detectionSource = "media_session";
 
                 PlaybackState ps = mc.getPlaybackState();
-                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+                boolean playing = ps != null && (
+                    ps.getState() == PlaybackState.STATE_PLAYING
+                    || ps.getState() == PlaybackState.STATE_BUFFERING
+                );
                 SpotStateHolder.isPlaying = playing;
                 if (playing) SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
 
                 MediaMetadata meta = mc.getMetadata();
                 if (meta != null) {
                     String title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
+                    if (title == null || title.trim().isEmpty()) {
+                        title = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+                    }
                     String artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    if (artist == null || artist.trim().isEmpty()) {
+                        artist = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+                    }
+                    if (artist == null || artist.trim().isEmpty()) {
+                        artist = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+                    }
                     String album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM);
-                    SpotStateHolder.trackTitle = title != null ? title : "";
-                    SpotStateHolder.trackArtist = artist != null ? artist : "";
-                    SpotStateHolder.trackAlbum = album != null ? album : "";
+                    if (title != null && !title.trim().isEmpty()) SpotStateHolder.trackTitle = title.trim();
+                    if (artist != null && !artist.trim().isEmpty()) SpotStateHolder.trackArtist = artist.trim();
+                    if (album != null && !album.trim().isEmpty()) SpotStateHolder.trackAlbum = album.trim();
                 }
                 break;
             }

@@ -3,11 +3,22 @@ import { Headphones, RefreshCw } from 'lucide-react';
 import { generateRoomCode } from '../lib/format';
 import { isSupabaseConfigured } from '../lib/supabase';
 
+function readRoomFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    return code.length >= 4 ? code : '';
+  } catch {
+    return '';
+  }
+}
+
 export function Lobby({ onEnterRoom }) {
-  const [mode, setMode] = useState('create');
+  const [invitedCode] = useState(() => readRoomFromUrl());
+  const [mode, setMode] = useState(() => (invitedCode ? 'join' : 'create'));
   const [displayName, setDisplayName] = useState('');
   const [roomName, setRoomName] = useState('Adu Menit Spotify');
-  const [roomCode, setRoomCode] = useState(() => generateRoomCode());
+  const [roomCode, setRoomCode] = useState(() => invitedCode || generateRoomCode());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -15,7 +26,7 @@ export function Lobby({ onEnterRoom }) {
     setMode(next);
     setError('');
     if (next === 'create' && !roomCode) setRoomCode(generateRoomCode());
-    if (next === 'join') setRoomCode('');
+    if (next === 'join' && !invitedCode) setRoomCode('');
   };
 
   const handleSubmit = async (e) => {
@@ -29,6 +40,10 @@ export function Lobby({ onEnterRoom }) {
         roomName,
         displayName
       });
+      // Clean ?room= param after joining
+      if (invitedCode && window.history?.replaceState) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
     } catch (err) {
       setError(err?.message || 'Gagal masuk ke room.');
     } finally {
@@ -38,24 +53,37 @@ export function Lobby({ onEnterRoom }) {
 
   return (
     <div className="lobby-wrap">
-      <form className="lobby-card" onSubmit={handleSubmit}>
+      <div className="ambient-aurora" aria-hidden="true">
+        <span className="aurora-blob a1" />
+        <span className="aurora-blob a2" />
+      </div>
+
+      <form className="lobby-card anim-in" onSubmit={handleSubmit}>
         <div className="brand">
           <div className="brand-mark">
             <Headphones size={20} strokeWidth={2.2} />
           </div>
           <div>
             <h1>SpotRace</h1>
-            <div className="brand-sub">Live Spotify Minutes · Free &amp; Premium</div>
+            <div className="brand-sub">Live Spotify Minutes · Web &amp; Android</div>
           </div>
         </div>
 
-        <p className="hint">
-          Pantau menit mendengarkan Spotify secara real-time bareng teman tanpa login OAuth ribet — cukup nama + kode room.
-        </p>
+        {invitedCode ? (
+          <div className="notice-bar update-banner">
+            <span>
+              Undangan terdeteksi untuk room <strong className="mono">{invitedCode}</strong> — tinggal isi nama panggilan &amp; langsung gabung!
+            </span>
+          </div>
+        ) : (
+          <p className="hint" style={{ margin: 0 }}>
+            Adu menit mendengarkan Spotify bareng teman langsung dari browser atau Companion APK — tanpa OAuth ribet.
+          </p>
+        )}
 
         {!isSupabaseConfigured && (
           <div className="notice-bar info">
-            Mode Demo lokal aktif (Supabase belum diset). Kamu tetap bisa tes semua fitur dashboard &amp; OLED saver!
+            Mode Demo lokal aktif (Supabase belum diset).
           </div>
         )}
 
@@ -79,7 +107,7 @@ export function Lobby({ onEnterRoom }) {
         </div>
 
         <div className="field">
-          <label htmlFor="srName">Nama panggilan kamu</label>
+          <label htmlFor="srName">Nama panggilan</label>
           <input
             id="srName"
             className="input"
@@ -87,6 +115,7 @@ export function Lobby({ onEnterRoom }) {
             placeholder="Contoh: Bima"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
+            autoFocus
             required
           />
         </div>
@@ -106,7 +135,7 @@ export function Lobby({ onEnterRoom }) {
         )}
 
         <div className="field">
-          <label htmlFor="srCode">Kode Room (4–6 huruf/angka)</label>
+          <label htmlFor="srCode">Kode Room (4–6 karakter)</label>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               id="srCode"
@@ -135,7 +164,7 @@ export function Lobby({ onEnterRoom }) {
         {error && <p className="error-text">{error}</p>}
 
         <button type="submit" className="btn-primary" style={{ height: 44 }} disabled={busy}>
-          {busy ? 'Menghubungkan...' : mode === 'create' ? 'Buat Room & Mulai' : 'Gabung Room'}
+          {busy ? 'Menghubungkan...' : mode === 'create' ? 'Buat Room & Mulai' : 'Gabung Sekarang'}
         </button>
       </form>
     </div>

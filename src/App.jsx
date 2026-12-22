@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   BatteryCharging,
   BatteryMedium,
-  Copy,
   Disc3,
   Download,
   Flame,
   Headphones,
   HelpCircle,
+  Link2,
+  Music2,
   Moon,
   Pause,
   Play,
@@ -19,7 +19,6 @@ import {
   Square,
   Target,
   Thermometer,
-  Trophy,
   Wifi,
   WifiOff,
   X
@@ -76,6 +75,7 @@ import {
   saveUptimeStats,
   subscribeRoom
 } from './lib/roomSync';
+import { buildInviteUrl, fetchSpotifyTrackMeta } from './lib/spotifyLookup';
 import { isSupabaseConfigured } from './lib/supabase';
 
 const DEFAULT_LIVE = {
@@ -89,6 +89,7 @@ const DEFAULT_LIVE = {
   trackTitle: '',
   trackArtist: '',
   trackAlbum: '',
+  trackThumb: '',
   batteryPct: 100,
   batteryTempC: 32.0,
   isCharging: false,
@@ -104,10 +105,14 @@ export function App() {
   const [members, setMembers] = useState([]);
   const [logs, setLogs] = useState([]);
   const [range, setRange] = useState('today'); // today | week | total
+  const [panelTab, setPanelTab] = useState('leaderboard'); // leaderboard | analytics | history
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tutorialOpen, setTutorialOpen] = useState(() => !hasCompletedOnboarding());
+  const [tutorialOpen, setTutorialOpen] = useState(() => isNativeAndroid() && !hasCompletedOnboarding());
   const [oledOpen, setOledOpen] = useState(false);
-  const [simPlaying, setSimPlaying] = useState(false);
+  const [webSessionOn, setWebSessionOn] = useState(false);
+  const [webTrackInputOpen, setWebTrackInputOpen] = useState(false);
+  const [spotifyLink, setSpotifyLink] = useState('');
+  const [lookingUp, setLookingUp] = useState(false);
   const [toast, setToast] = useState('');
   const [dailyHistory, setDailyHistory] = useState(() => loadDailyHistory());
   const [uptime, setUptime] = useState(() => loadUptimeStats());
@@ -186,19 +191,15 @@ export function App() {
       setMembers(snap.members || []);
       setLogs(snap.logs || []);
     } catch {
-      // keep existing UI state on transient offline error
+      // ignore transient offline error
     }
   }, [buildLocalMemberRow]);
 
-  // Subscribe to Native Android SpotMonitor events & silent OTA update check
   useEffect(() => {
     if (!nativeApp) return undefined;
     const unsub = subscribeSpotStatus((data) => {
       if (!data) return;
-      setLive((prev) => ({
-        ...prev,
-        ...data
-      }));
+      setLive((prev) => ({ ...prev, ...data }));
       if (data.pendingOledLaunch) {
         consumeOledLaunch().catch(() => {});
         setOledOpen(true);
@@ -257,7 +258,6 @@ export function App() {
     [nativeApp, updateProgress?.phase, showToast]
   );
 
-  // When entering room on native Android, sync alert config & auto-start Foreground Service
   useEffect(() => {
     if (!profile) return;
     loadRoom();
@@ -267,7 +267,6 @@ export function App() {
     }
   }, [profile?.roomCode, nativeApp, loadRoom, syncAlertsToNative]);
 
-  // Supabase Realtime subscription
   useEffect(() => {
     if (!profile?.roomCode) return undefined;
     const unsub = subscribeRoom(profile.roomCode, {
@@ -287,7 +286,30 @@ export function App() {
     return unsub;
   }, [profile?.roomCode]);
 
-  // Count online playing minutes accurately & log tracks
+  // Web online/offline tracking
+  useEffect(() => {
+    if (nativeApp) return undefined;
+    const syncOnline = () => setLive((prev) => ({ ...prev, isOnline: navigator.onLine !== false }));
+    syncOnline();
+    window.addEventListener('online', syncOnline);
+    window.addEventListener('offline', syncOnline);
+    return () => {
+      window.removeEventListener('online', syncOnline);
+      window.removeEventListener('offline', syncOnline);
+    };
+  }, [nativeApp]);
+
+  // Web session state sync
+  useEffect(() => {
+    if (nativeApp) return;
+    setLive((prev) => ({
+      ...prev,
+      isPlaying: webSessionOn,
+      detectionSource: webSessionOn ? 'web_session' : 'none'
+    }));
+  }, [webSessionOn, nativeApp]);
+
+  // 10s online-only minute counter & uptime tracker
   useEffect(() => {
     if (!profile) return undefined;
     const timer = setInterval(() => {
@@ -312,10 +334,12 @@ export function App() {
         changed = true;
       }
 
-      const online = typeof navigator !== 'undefined' ? navigator.onLine !== false && st.isOnline !== false : st.isOnline !== false;
+      const online =
+        typeof navigator !== 'undefined'
+          ? navigator.onLine !== false && st.isOnline !== false
+          : st.isOnline !== false;
       const activelyPlaying = st.isPlaying && online;
 
-      // Update uptime & drop count
       setUptime((prev) => {
         const base = prev.todayKey === tk ? prev : { todayKey: tk, playingTicks: 0, totalTicks: 0, drops: 0 };
         const dropped = prevPlayingRef.current && !activelyPlaying;
@@ -331,7 +355,7 @@ export function App() {
       prevPlayingRef.current = activelyPlaying;
 
       if (activelyPlaying) {
-        const inc = 10 / 60; // 10-second tick
+        const inc = 10 / 60;
         nextProf.minutesToday = +(Number(nextProf.minutesToday || 0) + inc).toFixed(2);
         nextProf.minutesWeek = +(Number(nextProf.minutesWeek || 0) + inc).toFixed(2);
         nextProf.minutesTotal = +(Number(nextProf.minutesTotal || 0) + inc).toFixed(2);
@@ -373,7 +397,7 @@ export function App() {
     return () => clearInterval(timer);
   }, [profile?.roomCode]);
 
-  // Heartbeat push every 30s (or when playing state changes)
+  // Heartbeat sync every 30s or state change
   useEffect(() => {
     if (!profile) return undefined;
     const send = () => {
@@ -390,22 +414,33 @@ export function App() {
     return () => clearInterval(id);
   }, [profile?.roomCode, live.isPlaying, live.trackTitle, live.isOnline, buildLocalMemberRow]);
 
-  // Browser simulation mode (so users can test UI without APK right away)
-  useEffect(() => {
-    if (nativeApp) return;
-    setLive((prev) => ({
-      ...prev,
-      isPlaying: simPlaying,
-      isOnline: navigator.onLine !== false,
-      trackTitle: simPlaying ? 'Lagu Simulasi (Desktop Preview)' : '',
-      trackArtist: simPlaying ? 'Install Companion APK di HP untuk baca Spotify asli' : ''
-    }));
-  }, [simPlaying, nativeApp]);
+  const handleLookupSpotifyLink = async (e) => {
+    e?.preventDefault();
+    if (!spotifyLink.trim()) return;
+    setLookingUp(true);
+    try {
+      const meta = await fetchSpotifyTrackMeta(spotifyLink);
+      setLive((prev) => ({
+        ...prev,
+        trackTitle: meta.title,
+        trackArtist: meta.artist,
+        trackThumb: meta.thumbnailUrl || ''
+      }));
+      setSpotifyLink('');
+      setWebTrackInputOpen(false);
+      if (!webSessionOn) setWebSessionOn(true);
+      showToast(`🎵 Terdeteksi: ${meta.title}`);
+    } catch (err) {
+      showToast(err?.message || 'Gagal mendeteksi link Spotify.');
+    } finally {
+      setLookingUp(false);
+    }
+  };
 
   const handleEnterRoom = async (payload) => {
     const res = await createOrJoinRoom(payload);
     setProfile(res.profile);
-    showToast(res.demo ? 'Masuk mode demo lokal!' : `Berhasil masuk room ${res.profile.roomCode}`);
+    showToast(res.demo ? 'Masuk mode demo lokal!' : `Bergabung ke room ${res.profile.roomCode}`);
   };
 
   const handleLeaveRoom = () => {
@@ -413,21 +448,22 @@ export function App() {
     clearProfile();
     setProfile(null);
     setSettingsOpen(false);
-    setSimPlaying(false);
+    setWebSessionOn(false);
   };
 
   const handleSaveAlerts = (nextAlerts) => {
     saveAlerts(nextAlerts);
     setAlerts(nextAlerts);
     syncAlertsToNative(nextAlerts, profile);
-    showToast('Pengaturan Guard & Telegram disimpan');
+    showToast('Pengaturan disimpan');
   };
 
-  const handleCopyCode = async () => {
+  const handleCopyInvite = async () => {
     if (!profile?.roomCode) return;
+    const inviteUrl = buildInviteUrl(profile.roomCode);
     try {
-      await navigator.clipboard.writeText(profile.roomCode);
-      showToast(`Kode room ${profile.roomCode} disalin`);
+      await navigator.clipboard.writeText(inviteUrl);
+      showToast(`Link undangan room ${profile.roomCode} disalin!`);
     } catch {
       showToast(`Kode room: ${profile.roomCode}`);
     }
@@ -438,7 +474,6 @@ export function App() {
     return [...members].sort((a, b) => (Number(b[key]) || 0) - (Number(a[key]) || 0));
   }, [members, range]);
 
-  // Overtake detection: alert when another friend passes your rank
   useEffect(() => {
     if (!profile || sortedMembers.length < 2) return;
     const myIdx = sortedMembers.findIndex((m) => m.id === profile.memberId);
@@ -452,13 +487,13 @@ export function App() {
       if (now - lastOvertakeAlertRef.current >= 10 * 60 * 1000) {
         lastOvertakeAlertRef.current = now;
         const overtaker = sortedMembers[myIdx - 1]?.display_name || 'Temanmu';
-        showToast(`🚨 ${overtaker} baru saja menyalip posisimu ke #${myRank}!`);
+        showToast(`🚨 ${overtaker} baru menyalip posisimu ke #${myRank}!`);
         const cfg = alertsRef.current;
         if (cfg.botToken && cfg.chatId) {
           sendTelegramMessage({
             botToken: cfg.botToken,
             chatId: cfg.chatId,
-            text: `🚨 [SpotRace] ${overtaker} baru saja menyalip ${profile.displayName} di room ${profile.roomCode}! Posisimu sekarang #${myRank}.`
+            text: `🚨 [SpotRace] ${overtaker} baru menyalip ${profile.displayName} di room ${profile.roomCode}! Posisimu sekarang #${myRank}.`
           }).catch(() => {});
         }
       }
@@ -503,56 +538,47 @@ export function App() {
         <span className="aurora-blob a2" />
       </div>
 
+      {/* Minimal single-row topbar */}
       <header className="topbar anim-in" style={{ '--delay': '0ms' }}>
         <div className="brand">
           <div className="brand-mark">
-            <Headphones size={20} strokeWidth={2.2} />
+            <Headphones size={18} strokeWidth={2.3} />
           </div>
           <div>
             <h1>SpotRace</h1>
-            <div className="brand-sub">
-              <span>{profile.roomName}</span>
-              <span>·</span>
-              <span>{profile.displayName}</span>
-            </div>
+            <div className="brand-sub">{profile.roomName} · {profile.displayName}</div>
           </div>
         </div>
 
         <div className="topbar-actions">
-          <button type="button" className="room-chip mono" onClick={handleCopyCode} title="Salin kode room">
-            <Copy size={13} />
+          <button type="button" className="room-chip mono" onClick={handleCopyInvite} title="Salin link ajak teman">
+            <Link2 size={13} />
             {profile.roomCode}
           </button>
-          <button type="button" className="btn-secondary" onClick={() => setOledOpen(true)}>
-            <Moon size={15} />
-            Mode OLED
+          <button type="button" className="icon-btn" onClick={() => setOledOpen(true)} title="Mode OLED">
+            <Moon size={16} />
           </button>
-          <button type="button" className="icon-btn" onClick={() => setTutorialOpen(true)} title="Panduan setup APK">
-            <HelpCircle size={17} />
+          <button type="button" className="icon-btn" onClick={() => setTutorialOpen(true)} title="Panduan setup">
+            <HelpCircle size={16} />
           </button>
-          <button type="button" className="icon-btn" onClick={loadRoom} title="Muat ulang data">
-            <RefreshCw size={16} />
-          </button>
-          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(true)} title="Pengaturan Guard & Telegram">
-            <Settings size={17} />
+          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(true)} title="Pengaturan">
+            <Settings size={16} />
           </button>
         </div>
       </header>
 
       {apkUpdate?.hasUpdate && !updateBannerDismissed && (
-        <div className="notice-bar update-banner" role="status">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 200 }}>
-            <Download size={16} color="#1db954" />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minWidth: 0 }}>
+        <div className="notice-bar update-banner anim-in" role="status">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 180 }}>
+            <Download size={15} color="#1db954" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1, minWidth: 0 }}>
               <span>
                 {updateProgress?.phase === 'downloading'
                   ? `Mengunduh v${apkUpdate.remoteVersion}... ${updateProgress.percent >= 0 ? `${updateProgress.percent}%` : ''}`
-                  : updateProgress?.phase === 'installing'
-                    ? 'Membuka pemasang Android...'
-                    : <>Update APK <strong>v{apkUpdate.remoteVersion}</strong> siap dipasang!</>}
+                  : <>Update <strong>v{apkUpdate.remoteVersion}</strong> tersedia</>}
               </span>
               {updateProgress?.phase === 'downloading' && (
-                <div className="bar-track" style={{ height: 5 }}>
+                <div className="bar-track" style={{ height: 4 }}>
                   <div className="bar-fill" style={{ width: `${Math.max(4, updateProgress.percent || 0)}%` }} />
                 </div>
               )}
@@ -562,7 +588,7 @@ export function App() {
             <button
               type="button"
               className="btn-primary"
-              style={{ height: 32, padding: '0 12px', fontSize: 12 }}
+              style={{ height: 30, padding: '0 11px', fontSize: 12 }}
               disabled={updateProgress?.phase === 'downloading'}
               onClick={() => handleInAppUpdate(apkUpdate.downloadUrl)}
             >
@@ -571,62 +597,59 @@ export function App() {
             <button
               type="button"
               className="icon-btn"
-              style={{ width: 30, height: 30 }}
-              aria-label="Tutup pemberitahuan update"
+              style={{ width: 28, height: 28 }}
+              aria-label="Tutup"
               onClick={() => setUpdateBannerDismissed(true)}
             >
-              <X size={14} />
+              <X size={13} />
             </button>
           </div>
-        </div>
-      )}
-
-      {!isSupabaseConfigured && (
-        <div className="notice-bar info">
-          <span>
-            Mode Demo lokal aktif. Tambahkan <strong>VITE_SUPABASE_URL</strong> &amp; <strong>VITE_SUPABASE_ANON_KEY</strong> di Vercel agar leaderboard live bareng teman.
-          </span>
         </div>
       )}
 
       {nativeApp && !live.hasNotificationAccess && !live.hasBroadcastSignal && (
-        <div className="notice-bar anim-in" style={{ '--delay': '40ms' }}>
+        <div className="notice-bar anim-in" style={{ '--delay': '30ms' }}>
           <span>
-            <strong>Cara termudah (tanpa &ldquo;Setelan Terbatas&rdquo;):</strong> buka Spotify → Pengaturan → Aplikasi &amp; Perangkat → aktifkan <strong>Status Siaran Perangkat</strong>. Atau buka <strong>Info Aplikasi → ⋮ → Izinkan setelan terbatas</strong>.
+            Aktifkan <strong>Status Siaran Perangkat</strong> di Spotify (tanpa perlu Setelan Terbatas) agar judul lagu terdeteksi otomatis.
           </span>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-primary" style={{ height: 32 }} onClick={() => openSpotifyApp()}>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className="btn-primary" style={{ height: 30, padding: '0 11px', fontSize: 12 }} onClick={() => openSpotifyApp()}>
               Buka Spotify
             </button>
-            <button type="button" className="btn-secondary" style={{ height: 32 }} onClick={() => openAppInfoSettings()}>
-              Info Aplikasi (⋮)
+            <button type="button" className="btn-secondary" style={{ height: 30, padding: '0 10px', fontSize: 12 }} onClick={() => openAppInfoSettings()}>
+              Info (⋮)
             </button>
           </div>
         </div>
       )}
 
-      <main className="dashboard-grid">
-        {/* Left: Status HP & Now Playing */}
-        <section className={`card hero-card anim-in ${myStatus === 'playing' ? 'live-glow' : ''}`} style={{ '--delay': '80ms' }}>
+      <main className="dashboard-grid minimal">
+        {/* Left: Clean Hero Control Card */}
+        <section className={`card hero-card anim-in ${myStatus === 'playing' ? 'live-glow' : ''}`} style={{ '--delay': '60ms' }}>
           <div className="card-head">
-            <h2 className="card-title">
-              <Activity size={17} color="#1db954" />
-              Status Perangkat Kamu
-            </h2>
             <span className={`status-pill ${myStatus}`}>
               <span className={`dot ${myStatus === 'playing' ? 'pulse' : ''}`} />
-              {myStatus === 'playing' ? 'Playing · Online' : myStatus === 'offline' ? 'Offline' : 'Paused / Idle'}
+              {myStatus === 'playing' ? 'Live · Online' : myStatus === 'offline' ? 'Offline' : 'Standby'}
             </span>
+            <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={loadRoom} title="Refresh">
+              <RefreshCw size={14} />
+            </button>
           </div>
 
           <div className={`now-playing-box ${myStatus === 'playing' ? 'playing' : ''}`}>
-            <div className={`disc ${myStatus === 'playing' ? 'spin-vinyl' : ''}`}>
-              <Disc3 size={28} />
-            </div>
+            {live.trackThumb ? (
+              <img src={live.trackThumb} alt="" className="np-cover" />
+            ) : (
+              <div className={`disc ${myStatus === 'playing' ? 'spin-vinyl' : ''}`}>
+                <Disc3 size={26} />
+              </div>
+            )}
             <div className="np-meta">
-              <div className="np-title">{live.trackTitle || (live.isPlaying ? 'Spotify sedang memutar' : 'Belum ada lagu diputar')}</div>
+              <div className="np-title">
+                {live.trackTitle || (myStatus === 'playing' ? 'Mendengarkan Spotify' : 'Siap memutar')}
+              </div>
               <div className="np-artist">
-                {live.trackArtist || (nativeApp ? 'Putar lagu di app resmi Spotify HP ini' : 'Gunakan tombol simulasi di bawah untuk tes')}
+                {live.trackArtist || (nativeApp ? 'Buka Spotify & tekan Play' : 'Tempel link lagu Spotify atau mulai sesi')}
               </div>
             </div>
             <div className={`eq-bars ${myStatus === 'playing' ? 'on' : ''}`} aria-hidden="true">
@@ -634,12 +657,13 @@ export function App() {
             </div>
           </div>
 
-          {nativeApp && (
+          {/* Primary Controls */}
+          {nativeApp ? (
             <div className="media-controls">
               <button
                 type="button"
                 className="media-btn"
-                title="Lagu sebelumnya"
+                aria-label="Sebelumnya"
                 onClick={() => sendMediaControl('prev').then(() => showToast('⏮ Sebelumnya'))}
               >
                 <SkipBack size={16} />
@@ -647,211 +671,229 @@ export function App() {
               <button
                 type="button"
                 className="media-btn primary"
-                title={myStatus === 'playing' ? 'Pause' : 'Play / Resume'}
                 onClick={() => {
                   const act = myStatus === 'playing' ? 'pause' : 'play';
                   sendMediaControl(act).then((r) =>
-                    showToast(r?.ok ? (act === 'play' ? '▶ Mengirim Play...' : '⏸ Mengirim Pause...') : 'Buka Spotify dulu sekali')
+                    showToast(r?.ok ? (act === 'play' ? '▶ Play dikirim' : '⏸ Pause dikirim') : 'Buka Spotify dulu sekali')
                   );
                 }}
               >
-                {myStatus === 'playing' ? <Pause size={17} /> : <Play size={17} />}
-                <span>{myStatus === 'playing' ? 'Pause' : 'Play / Resume'}</span>
+                {myStatus === 'playing' ? <Pause size={16} /> : <Play size={16} />}
+                <span>{myStatus === 'playing' ? 'Pause' : 'Play'}</span>
               </button>
               <button
                 type="button"
                 className="media-btn"
-                title="Lagu berikutnya"
+                aria-label="Berikutnya"
                 onClick={() => sendMediaControl('next').then(() => showToast('⏭ Berikutnya'))}
               >
                 <SkipForward size={16} />
               </button>
             </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="media-controls">
+                <button
+                  type="button"
+                  className={`media-btn ${webSessionOn ? 'stop' : 'primary'}`}
+                  onClick={() => setWebSessionOn((v) => !v)}
+                >
+                  {webSessionOn ? <Square size={14} /> : <Play size={15} />}
+                  <span>{webSessionOn ? 'Stop Sesi Web' : 'Mulai Sesi Web'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="media-btn"
+                  onClick={() => setWebTrackInputOpen((v) => !v)}
+                  title="Auto-detect lagu dari link Spotify"
+                >
+                  <Music2 size={15} />
+                  <span>Lagu</span>
+                </button>
+              </div>
+              {webTrackInputOpen && (
+                <form className="link-detect-form" onSubmit={handleLookupSpotifyLink}>
+                  <input
+                    className="input"
+                    style={{ height: 36, fontSize: 12.5 }}
+                    placeholder="Tempel link https://open.spotify.com/track/..."
+                    value={spotifyLink}
+                    onChange={(e) => setSpotifyLink(e.target.value)}
+                  />
+                  <button type="submit" className="btn-primary" style={{ height: 36, padding: '0 12px', fontSize: 12 }} disabled={lookingUp}>
+                    {lookingUp ? '...' : 'Deteksi'}
+                  </button>
+                </form>
+              )}
+            </div>
           )}
 
+          {/* Compact 3-stat strip */}
           <div className="metrics-row">
             <div className="metric-box">
               <span className="metric-label">Hari ini</span>
               <span className="metric-val brand num">{fmtMinutes(profile.minutesToday)}</span>
             </div>
             <div className="metric-box">
-              <span className="metric-label">Minggu ini</span>
+              <span className="metric-label">Minggu</span>
               <span className="metric-val num">{fmtMinutes(profile.minutesWeek)}</span>
             </div>
             <div className="metric-box">
               <span className="metric-label">Streak</span>
               <span className="metric-val num" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Flame size={16} color="#f59e0b" />
+                <Flame size={15} color="#f59e0b" />
                 {profile.streakDays || 1}h
               </span>
             </div>
           </div>
 
-          <div className="pace-box">
+          {/* Slim Daily Goal Bar */}
+          <div className="pace-slim">
             <div className="pace-head">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
-                <Target size={14} color="#1db954" />
-                Target Harian: {fmtMinutes(dailyGoal)}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: 'var(--ink-soft)' }}>
+                <Target size={13} color="#1db954" />
+                Target {fmtMinutes(dailyGoal)}
               </span>
-              <span className="num" style={{ fontSize: 12, fontWeight: 800, color: goalPct >= 100 ? '#5ee98c' : 'var(--ink-soft)' }}>
-                {goalPct}%
+              <span className="num" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                {goalPct >= 100
+                  ? 'Tercapai!'
+                  : `${goalPct}%${myStatus === 'playing' && etaClock ? ` · ETA ${etaClock}` : ''}`}
               </span>
             </div>
-            <div className="bar-track" style={{ height: 8 }}>
+            <div className="bar-track" style={{ height: 6 }}>
               <div className={`bar-fill ${myStatus === 'playing' ? 'shimmer' : ''}`} style={{ width: `${goalPct}%` }} />
             </div>
-            <div className="pace-foot num">
-              <span>
-                {goalPct >= 100
-                  ? '🎉 Target harian tercapai!'
-                  : `Kurang ${fmtMinutes(goalRemain)}${myStatus === 'playing' && etaClock ? ` · Estimasi selesai ${etaClock}` : ''}`}
-              </span>
-              <span>Uptime {uptimePct}% · {uptime.drops}× putus</span>
-            </div>
           </div>
 
-          <div className="device-health num">
+          {/* Minimal 1-line device meta */}
+          <div className="health-strip num">
             <span className="health-item">
-              {live.isOnline ? <Wifi size={15} color="#1db954" /> : <WifiOff size={15} color="#ef4444" />}
+              {live.isOnline ? <Wifi size={13} color="#1db954" /> : <WifiOff size={13} color="#ef4444" />}
               {live.isOnline ? 'Online' : 'Offline'}
             </span>
-            <span className="health-item">
-              {live.isCharging ? <BatteryCharging size={15} color="#38bdf8" /> : <BatteryMedium size={15} />}
-              {live.batteryPct}%
-            </span>
-            <span className={`health-item ${tempWarn ? 'danger' : ''}`}>
-              <Thermometer size={15} />
-              {Number(live.batteryTempC || 0).toFixed(1)}°C
-              {tempWarn && ' (Panas!)'}
-            </span>
             {nativeApp && (
-              <span className="small-pill brand">
-                {live.serviceRunning
-                  ? `Guard 24/7 (${live.hasNotificationAccess ? 'Notif' : live.hasBroadcastSignal ? 'Broadcast' : 'Fallback'})${live.autoResumeCount > 0 ? ` · ${live.autoResumeCount}×` : ''}`
-                  : 'Guard Standby'}
-              </span>
+              <>
+                <span className="health-item">
+                  {live.isCharging ? <BatteryCharging size={13} color="#38bdf8" /> : <BatteryMedium size={13} />}
+                  {live.batteryPct}%
+                </span>
+                <span className={`health-item ${tempWarn ? 'danger' : ''}`}>
+                  <Thermometer size={13} />
+                  {Number(live.batteryTempC || 0).toFixed(0)}°C
+                </span>
+                <span className="health-item muted">
+                  {live.hasNotificationAccess ? 'Notif' : live.hasBroadcastSignal ? 'Broadcast' : 'Fallback'}
+                </span>
+              </>
+            )}
+            <span className="health-item muted">Uptime {uptimePct}%</span>
+          </div>
+        </section>
+
+        {/* Right: Clean Tabbed Panel (Leaderboard / Analitik / Riwayat) */}
+        <section className="card anim-in" style={{ '--delay': '110ms' }}>
+          <div className="card-head">
+            <div className="seg" role="tablist" aria-label="Panel room">
+              <button type="button" role="tab" aria-pressed={panelTab === 'leaderboard'} onClick={() => setPanelTab('leaderboard')}>
+                Leaderboard
+              </button>
+              <button type="button" role="tab" aria-pressed={panelTab === 'analytics'} onClick={() => setPanelTab('analytics')}>
+                Analitik
+              </button>
+              <button type="button" role="tab" aria-pressed={panelTab === 'history'} onClick={() => setPanelTab('history')}>
+                Riwayat
+              </button>
+            </div>
+
+            {panelTab === 'leaderboard' && (
+              <div className="seg subtle" role="group" aria-label="Rentang">
+                <button type="button" aria-pressed={range === 'today'} onClick={() => setRange('today')}>Hari</button>
+                <button type="button" aria-pressed={range === 'week'} onClick={() => setRange('week')}>Mgg</button>
+                <button type="button" aria-pressed={range === 'total'} onClick={() => setRange('total')}>All</button>
+              </div>
             )}
           </div>
 
-          {!nativeApp && (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
-              <button
-                type="button"
-                className={simPlaying ? 'btn-danger' : 'btn-primary'}
-                onClick={() => setSimPlaying((v) => !v)}
-              >
-                {simPlaying ? <Square size={14} /> : <Play size={14} />}
-                {simPlaying ? 'Hentikan Simulasi' : 'Simulasi Playing (Demo)'}
-              </button>
-              <button type="button" className="btn-secondary" onClick={() => setSettingsOpen(true)}>
-                Setup Telegram Alert
-              </button>
-            </div>
-          )}
-        </section>
+          {panelTab === 'leaderboard' && (
+            <div className="lb-list">
+              {sortedMembers.map((m, idx) => {
+                const isMe = m.id === profile.memberId;
+                const fresh = isMe || isHeartbeatFresh(m.last_heartbeat_at);
+                const playing = fresh && m.is_playing && m.is_online;
+                const score =
+                  Number(range === 'today' ? m.minutes_today : range === 'week' ? m.minutes_week : m.minutes_total) || 0;
+                const pct = Math.max(4, Math.min(100, (score / maxScore) * 100));
 
-        {/* Right: Live Leaderboard */}
-        <section className="card anim-in" style={{ '--delay': '130ms' }}>
-          <div className="card-head">
-            <h2 className="card-title">
-              <Trophy size={17} color="#f59e0b" />
-              Leaderboard Room
-            </h2>
-            <div className="seg" role="group" aria-label="Rentang waktu leaderboard">
-              <button type="button" aria-pressed={range === 'today'} onClick={() => setRange('today')}>
-                Hari
-              </button>
-              <button type="button" aria-pressed={range === 'week'} onClick={() => setRange('week')}>
-                Minggu
-              </button>
-              <button type="button" aria-pressed={range === 'total'} onClick={() => setRange('total')}>
-                Total
-              </button>
-            </div>
-          </div>
-
-          <div className="lb-list">
-            {sortedMembers.map((m, idx) => {
-              const isMe = m.id === profile.memberId;
-              const fresh = isMe || isHeartbeatFresh(m.last_heartbeat_at);
-              const playing = fresh && m.is_playing && m.is_online;
-              const score = Number(
-                range === 'today' ? m.minutes_today : range === 'week' ? m.minutes_week : m.minutes_total
-              ) || 0;
-              const pct = Math.max(4, Math.min(100, (score / maxScore) * 100));
-
-              return (
-                <div key={m.id} className={`lb-row ${isMe ? 'me' : ''}`}>
-                  <div className="lb-top">
-                    <div className={`lb-rank ${idx === 0 ? 'r1 leader-pulse' : ''} num`}>#{idx + 1}</div>
-                    <div className="lb-info">
-                      <div className="lb-name">
-                        <span>{m.display_name}</span>
-                        {isMe && <span className="small-pill brand">Kamu</span>}
-                        <span className={`status-pill ${playing ? 'playing' : !fresh || !m.is_online ? 'offline' : 'paused'}`} style={{ padding: '1px 7px', fontSize: 10.5 }}>
-                          {playing ? (
-                            <span className="eq-mini" aria-hidden="true"><i /><i /><i /></span>
-                          ) : (
-                            <span className="dot" />
-                          )}
-                          {playing ? 'Live' : !fresh ? 'Stale' : !m.is_online ? 'Offline' : 'Idle'}
-                        </span>
+                return (
+                  <div key={m.id} className={`lb-row ${isMe ? 'me' : ''}`}>
+                    <div className="lb-top">
+                      <div className={`lb-rank ${idx === 0 ? 'r1 leader-pulse' : ''} num`}>#{idx + 1}</div>
+                      <div className="lb-info">
+                        <div className="lb-name">
+                          <span>{m.display_name}</span>
+                          {isMe && <span className="small-pill brand">Kamu</span>}
+                          <span className={`status-pill ${playing ? 'playing' : !fresh || !m.is_online ? 'offline' : 'paused'}`} style={{ padding: '1px 7px', fontSize: 10 }}>
+                            {playing ? <span className="eq-mini" aria-hidden="true"><i /><i /><i /></span> : <span className="dot" />}
+                            {playing ? 'Live' : !fresh ? 'Stale' : !m.is_online ? 'Off' : 'Idle'}
+                          </span>
+                        </div>
+                        <div className="lb-track">
+                          {playing && m.track_title
+                            ? `${m.track_title}${m.track_artist ? ` — ${m.track_artist}` : ''}`
+                            : fmtRelative(m.last_heartbeat_at)}
+                        </div>
                       </div>
-                      <div className="lb-track">
-                        {playing && m.track_title
-                          ? `${m.track_title}${m.track_artist ? ` — ${m.track_artist}` : ''}`
-                          : `Terakhir aktif: ${fmtRelative(m.last_heartbeat_at)} · ${m.battery_pct ?? '—'}% · ${Number(m.battery_temp_c || 0).toFixed(0)}°C`}
+                      <div className="lb-score num">
+                        <strong>{fmtMinutes(score)}</strong>
+                        <span>🔥 {m.streak_days || 1}h</span>
                       </div>
                     </div>
-                    <div className="lb-score num">
-                      <strong>{fmtMinutes(score)}</strong>
-                      <span>🔥 {m.streak_days || 1}h</span>
+                    <div className="bar-track" style={{ height: 6 }}>
+                      <div className={`bar-fill ${isMe ? '' : 'other'} ${idx === 0 && playing ? 'shimmer' : ''}`} style={{ width: `${pct}%` }} />
                     </div>
                   </div>
-                  <div className="bar-track">
-                    <div className={`bar-fill ${isMe ? '' : 'other'} ${idx === 0 && playing ? 'shimmer' : ''}`} style={{ width: `${pct}%` }} />
+                );
+              })}
+              {sortedMembers.length <= 1 && (
+                <button type="button" className="invite-empty-btn" onClick={handleCopyInvite}>
+                  <Link2 size={14} /> Salin link undangan untuk ajak teman masuk room
+                </button>
+              )}
+            </div>
+          )}
+
+          {panelTab === 'analytics' && (
+            <AnalyticsPanel
+              compact
+              dailyHistory={dailyHistory}
+              minutesToday={profile.minutesToday}
+              logs={logs}
+            />
+          )}
+
+          {panelTab === 'history' && (
+            <div className="log-list">
+              {logs.map((l) => (
+                <div key={l.id} className="log-row">
+                  <div className="log-left">
+                    <strong>{l.track_title}</strong>
+                    <span>{l.member_name} · {l.track_artist || 'Spotify'}</span>
+                  </div>
+                  <div className="log-right num">
+                    <div>{Math.max(1, Math.round((l.seconds_listened || 0) / 60))}m</div>
+                    <div>{fmtRelative(l.played_at_ms)}</div>
                   </div>
                 </div>
-              );
-            })}
-            {sortedMembers.length === 0 && (
-              <p className="hint">Bagikan kode room <strong>{profile.roomCode}</strong> ke temanmu untuk mulai adu menit!</p>
-            )}
-          </div>
+              ))}
+              {logs.length === 0 && (
+                <p className="hint" style={{ textAlign: 'center', padding: '18px 0' }}>
+                  Belum ada riwayat lagu tercatat.
+                </p>
+              )}
+            </div>
+          )}
         </section>
       </main>
-
-      {/* 7-day chart & Top Tracks/Artists */}
-      <AnalyticsPanel
-        dailyHistory={dailyHistory}
-        minutesToday={profile.minutesToday}
-        logs={logs}
-      />
-
-      {/* Activity Feed */}
-      <section className="card">
-        <div className="card-head">
-          <h2 className="card-title">Riwayat Lagu Terakhir di Room</h2>
-          <span className="hint num">{logs.length} rekaman terbaru</span>
-        </div>
-        <div className="log-list">
-          {logs.map((l) => (
-            <div key={l.id} className="log-row">
-              <div className="log-left">
-                <strong>{l.track_title}</strong>
-                <span>{l.member_name} · {l.track_artist || 'Spotify'}</span>
-              </div>
-              <div className="log-right num">
-                <div>{Math.max(1, Math.round((l.seconds_listened || 0) / 60))} mnt</div>
-                <div>{fmtRelative(l.played_at_ms)}</div>
-              </div>
-            </div>
-          ))}
-          {logs.length === 0 && (
-            <p className="hint">Belum ada riwayat lagu tercatat. Mulai putar Spotify untuk mengisi log otomatis.</p>
-          )}
-        </div>
-      </section>
 
       <OledSaver
         open={oledOpen}

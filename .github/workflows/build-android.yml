@@ -49,8 +49,8 @@ jobs:
 
       - name: Add Android platform & inject native SpotMonitor service
         env:
-          APP_VERSION: "1.4.0"
-          APP_VERSION_CODE: "5"
+          APP_VERSION: "1.5.0"
+          APP_VERSION_CODE: "6"
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -109,16 +109,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: SpotRace Companion APK v1.4.0
+          name: SpotRace Companion APK v1.5.0
           body: |
-            <!-- version:1.4.0+5 -->
-            File APK **SpotRace Companion v1.4.0** (Release Signed — update langsung via In-App OTA!).
+            <!-- version:1.5.0+6 -->
+            File APK **SpotRace Companion v1.5.0** (Release Signed — update langsung via In-App OTA!).
 
-            ### Yang Baru di v1.4.0
-            - **Bypass "Setelan Terbatas" secara Resmi via Spotify Device Broadcast Status**: cukup aktifkan *Status Siaran Perangkat* di dalam app Spotify — SpotRace otomatis membaca lagu & status Play/Pause **tanpa butuh Akses Notifikasi**! (Akses Notifikasi tetap didukung sebagai opsi)
-            - **Fix Bug Telegram (`%3A` HTTP 404!)**: sebelumnya `:` di Bot Token ikut ter-encode menjadi `%3A` sehingga API Telegram selalu menolak — kini diperbaiki di native Android & Web + menampilkan pesan error asli Telegram
-            - **Remote Control HP via Bot Telegram (2 Arah)**: tombol reply keyboard otomatis + perintah `/status`, `/play`, `/pause`, `/next`, `/prev`, `/spotify`, `/oled`, `/autoresume on|off` (hanya menerima perintah dari `Chat ID` pemilik!)
-            - **Auto-Resume Guard & AudioManager Fallback**: tetap dapat mengirim sinyal `Play` & mendeteksi audio aktif meski tanpa Akses Notifikasi
+            ### Yang Baru di v1.5.0
+            - **UI/UX Minimalis & Lebih Mudah Dikontrol**: panel kanan kini berbentuk tab ringkas (`Leaderboard | Analitik | Riwayat`), Topbar lebih tenang, satu tombol kode room langsung menyalin **link undangan (`?room=CODE`)**
+            - **Web-First Auto-Join & Auto-Detect Lagu via Link Spotify (`oEmbed`)**: teman tinggal klik link `?room=CODE` untuk langsung masuk room; di Web bisa tempel link lagu `open.spotify.com/track/...` untuk otomatis menarik judul, artis & cover art (tanpa API key!)
+            - **Fix Bug Auto-Detect Lagu di Android**: perbaiki bug fallback `isMusicActive()` yang sebelumnya tidak mereset ke `false` saat lagu berhenti, tambah fallback `DISPLAY_TITLE`/`ALBUM_ARTIST`/`DISPLAY_SUBTITLE`, dukungan `com.spotify.lite`, status `STATE_BUFFERING`, dan `com.android.music.*` broadcast Spotify
           files: SpotRace.apk
           make_latest: "true"
         env:

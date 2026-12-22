@@ -16,7 +16,7 @@ function getLast7Days() {
   return days;
 }
 
-export function AnalyticsPanel({ dailyHistory = {}, minutesToday = 0, logs = [] }) {
+export function AnalyticsPanel({ dailyHistory = {}, minutesToday = 0, logs = [], compact = false }) {
   const [tab, setTab] = useState('tracks'); // tracks | artists
 
   const chartDays = useMemo(() => {
@@ -62,7 +62,7 @@ export function AnalyticsPanel({ dailyHistory = {}, minutesToday = 0, logs = [] 
   const weekTotal = chartDays.raw.reduce((sum, d) => sum + d.minutes, 0);
 
   return (
-    <section className="analytics-grid">
+    <div className={compact ? 'analytics-stack' : 'analytics-grid'}>
       {/* 7-day bar chart */}
       <div className="card">
         <div className="card-head">
@@ -151,6 +151,6 @@ export function AnalyticsPanel({ dailyHistory = {}, minutesToday = 0, logs = [] 
           )}
         </div>
       </div>
-    </section>
+    </div>
   );
 }
