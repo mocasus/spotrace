@@ -15,6 +15,7 @@ import {
   isNativeAndroid,
   openAppInfoSettings,
   openNotificationAccess,
+  openSpotifyApp,
   requestBatteryOptimizationExemption
 } from '../lib/nativeBridge';
 
@@ -76,11 +77,37 @@ export function OnboardingModal({
               ? 'Supaya APK bisa membaca lagu Spotify Free dan tetap hidup 24/7 tanpa dimatikan Android, aktifkan dua izin ini:'
               : 'Jika kamu memasang APK di HP Android nanti, aktifkan dua izin wajib ini di HP:'}
           </p>
-          <div className="onb-perm-card">
+          <div className="onb-perm-card" style={{ borderColor: 'rgba(29, 185, 84, 0.42)', background: 'rgba(29, 185, 84, 0.08)' }}>
             <div className="onb-perm-top">
               <div>
-                <strong>1. Akses Notifikasi (Wajib)</strong>
-                <span>Pilih <em>SpotRace Spotify Listener</em> → izinkan.</span>
+                <strong>Cara Termudah — Tanpa &ldquo;Setelan Terbatas&rdquo;! ✅</strong>
+                <span>
+                  1. Buka app <strong>Spotify</strong> → <strong>Pengaturan &amp; Privasi</strong><br />
+                  2. Masuk <strong>Aplikasi &amp; Perangkat</strong> → aktifkan <strong>Status Siaran Perangkat</strong> (<em>Device Broadcast Status</em>)<br />
+                  3. Selesai! SpotRace otomatis membaca judul lagu &amp; status Play/Pause tanpa izin Akses Notifikasi!
+                </span>
+              </div>
+            </div>
+            {nativeApp && (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => openSpotifyApp()}
+              >
+                Buka Spotify Sekarang
+              </button>
+            )}
+          </div>
+
+          <div className="onb-perm-card restricted-tip">
+            <div className="onb-perm-top">
+              <div>
+                <strong>Opsi Cadangan: Akses Notifikasi (Jika &ldquo;Setelan Terbatas&rdquo;)</strong>
+                <span>
+                  • Tekan dulu toggle yang terkunci 1× agar Android memunculkan opsinya<br />
+                  • Lalu <strong>Info Aplikasi → ⋮ → Izinkan setelan terbatas</strong><br />
+                  • Di HP Xiaomi/Realme/Oppo: buka lewat <strong>Setelan → Aplikasi → Kelola aplikasi → SpotRace → ⋮</strong>
+                </span>
               </div>
               {nativeApp && (
                 <span className={`status-pill ${hasNotificationAccess ? 'playing' : 'paused'}`}>
@@ -89,49 +116,28 @@ export function OnboardingModal({
                       <CheckCircle2 size={12} /> Aktif
                     </>
                   ) : (
-                    'Belum'
+                    'Opsional'
                   )}
                 </span>
               )}
             </div>
             {nativeApp && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => openNotificationAccess()}
-              >
-                Buka Izin Akses Notifikasi
-              </button>
-            )}
-          </div>
-
-          <div className="onb-perm-card restricted-tip">
-            <div className="onb-perm-top">
-              <div>
-                <strong>Terkunci tulisan &ldquo;Demi keamanan&rdquo;? (Android 13/14/15)</strong>
-                <span>
-                  1. Ketuk <strong>Buka Info Aplikasi</strong> di bawah<br />
-                  2. Tekan ikon <strong>⋮ (pojok kanan atas)</strong> → <strong>Izinkan setelan terbatas</strong><br />
-                  3. Kembali ke <strong>Akses Notifikasi</strong> → nyalakan toggle!
-                </span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="btn-secondary" onClick={() => openAppInfoSettings()}>
+                  Info Aplikasi (⋮)
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => openNotificationAccess()}>
+                  Akses Notifikasi
+                </button>
               </div>
-            </div>
-            {nativeApp && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => openAppInfoSettings()}
-              >
-                Buka Info Aplikasi (⋮ Izinkan Setelan Terbatas)
-              </button>
             )}
           </div>
 
           <div className="onb-perm-card">
             <div className="onb-perm-top">
               <div>
-                <strong>2. Bebas Optimasi Baterai (Wajib)</strong>
-                <span>Ubah ke <em>Tidak dibatasi / Unrestricted</em> agar monitoring tidak terputus saat layar mati.</span>
+                <strong>Bebas Optimasi Baterai (Wajib 24/7)</strong>
+                <span>Ubah ke <em>Tidak dibatasi / Unrestricted</em> agar monitoring &amp; Bot Telegram tidak mati saat layar gelap.</span>
               </div>
             </div>
             {nativeApp && (

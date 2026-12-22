@@ -6,6 +6,7 @@ import {
   isNativeAndroid,
   openAppInfoSettings,
   openNotificationAccess,
+  openSpotifyApp,
   requestBatteryOptimizationExemption,
   testTelegramAlert
 } from '../lib/nativeBridge';
@@ -219,20 +220,23 @@ export function SettingsModal({
               <p className="hint">
                 Aktifkan akses notifikasi agar APK bisa membaca status Spotify Free (tanpa Premium &amp; tanpa root), dan matikan optimasi baterai agar tidak di-kill Android.
               </p>
+              <p className="hint" style={{ color: '#5ee98c' }}>
+                <strong>Solusi tanpa &ldquo;Setelan Terbatas&rdquo;:</strong> buka <strong>Spotify → Pengaturan → Aplikasi &amp; Perangkat → aktifkan Status Siaran Perangkat (Device Broadcast Status)</strong>. SpotRace otomatis membaca lagu tanpa butuh Akses Notifikasi!
+              </p>
               <div className="perm-grid">
+                <button type="button" className="btn-primary" onClick={() => openSpotifyApp()}>
+                  Buka Spotify (Broadcast)
+                </button>
                 <button type="button" className="btn-secondary" onClick={() => openAppInfoSettings()}>
-                  1. Buka Info Aplikasi (⋮)
+                  Info Aplikasi (⋮)
                 </button>
                 <button type="button" className="btn-secondary" onClick={() => openNotificationAccess()}>
-                  2. Izin Akses Notifikasi
+                  Akses Notifikasi (Opsional)
                 </button>
                 <button type="button" className="btn-secondary" onClick={() => requestBatteryOptimizationExemption()}>
-                  3. Bebas Optimasi Baterai
+                  Bebas Optimasi Baterai
                 </button>
               </div>
-              <p className="hint" style={{ color: '#fcd34d' }}>
-                Jika toggle Akses Notifikasi terkunci <strong>&ldquo;Demi keamanan&rdquo;</strong>: buka <strong>Info Aplikasi</strong> → ketuk <strong>⋮</strong> di pojok kanan atas → pilih <strong>Izinkan setelan terbatas</strong> → kembali ke Akses Notifikasi.
-              </p>
             </div>
           )}
 
@@ -343,6 +347,17 @@ export function SettingsModal({
               />
               Kirim notif pemulihan saat Spotify mulai muter lagi
             </label>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.remoteControlEnabled !== false}
+                onChange={(e) => setForm((f) => ({ ...f, remoteControlEnabled: e.target.checked }))}
+              />
+              Izinkan <strong>Remote Control HP via Bot Telegram</strong> (hanya dari Chat ID kamu)
+            </label>
+            <p className="hint">
+              Perintah Bot Telegram: <code>/status</code>, <code>/play</code>, <code>/pause</code>, <code>/next</code>, <code>/prev</code>, <code>/spotify</code>, <code>/oled</code>, <code>/autoresume on|off</code>, <code>/help</code>.
+            </p>
             {err && <p className="error-text">{err}</p>}
             <div>
               <button type="button" className="btn-secondary" disabled={testing} onClick={handleTest}>

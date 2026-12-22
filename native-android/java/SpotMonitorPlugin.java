@@ -295,10 +295,28 @@ public class SpotMonitorPlugin extends Plugin {
         ed.putFloat("tempAlertC", call.getDouble("tempAlertC", 42.0).floatValue());
         ed.putBoolean("notifyRecovery", call.getBoolean("notifyRecovery", true));
         ed.putBoolean("autoResumeEnabled", call.getBoolean("autoResumeEnabled", true));
+        ed.putBoolean("remoteControlEnabled", call.getBoolean("remoteControlEnabled", true));
         ed.putInt("autoResumeDelaySec", Math.max(15, Math.min(300, call.getInt("autoResumeDelaySec", 25))));
         ed.putString("displayName", call.getString("displayName", "SpotRace"));
         ed.apply();
         call.resolve();
+    }
+
+    @PluginMethod
+    public void consumeOledLaunch(PluginCall call) {
+        boolean shouldOpen = SpotStateHolder.pendingOledLaunch;
+        SpotStateHolder.pendingOledLaunch = false;
+        JSObject res = new JSObject();
+        res.put("open", shouldOpen);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openSpotifyApp(PluginCall call) {
+        boolean ok = SpotStateHolder.launchSpotifyApp(getContext());
+        JSObject res = new JSObject();
+        res.put("ok", ok);
+        call.resolve(res);
     }
 
     @PluginMethod
@@ -333,7 +351,8 @@ public class SpotMonitorPlugin extends Plugin {
                 SpotMonitorService.sendTelegramSync(
                     botToken,
                     chatId,
-                    "✅ Tes alert SpotRace berhasil untuk " + displayName + "! Notif akan masuk saat Spotify berhenti / HP offline / baterai panas."
+                    "✅ Tes alert SpotRace berhasil untuk " + displayName + "!\nBot remote control aktif — ketik /help atau tekan tombol di bawah untuk mengontrol HP dari Telegram.",
+                    true
                 );
                 JSObject res = new JSObject();
                 res.put("ok", true);

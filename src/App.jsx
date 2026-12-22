@@ -47,9 +47,11 @@ import {
 } from './lib/format';
 import {
   configureSpotAlerts,
+  consumeOledLaunch,
   getSpotStatus,
   isNativeAndroid,
   openAppInfoSettings,
+  openSpotifyApp,
   sendMediaControl,
   sendTelegramMessage,
   startSpotMonitorService,
@@ -79,6 +81,9 @@ import { isSupabaseConfigured } from './lib/supabase';
 const DEFAULT_LIVE = {
   serviceRunning: false,
   hasNotificationAccess: false,
+  hasBroadcastSignal: false,
+  canMonitorSpotify: false,
+  detectionSource: 'none',
   isPlaying: false,
   isOnline: true,
   trackTitle: '',
@@ -87,7 +92,8 @@ const DEFAULT_LIVE = {
   batteryPct: 100,
   batteryTempC: 32.0,
   isCharging: false,
-  autoResumeCount: 0
+  autoResumeCount: 0,
+  pendingOledLaunch: false
 };
 
 export function App() {
@@ -139,6 +145,7 @@ export function App() {
         tempAlertC: Number(nextAlerts.tempAlertC) || 42,
         notifyRecovery: nextAlerts.notifyRecovery !== false,
         autoResumeEnabled: nextAlerts.autoResumeEnabled !== false,
+        remoteControlEnabled: nextAlerts.remoteControlEnabled !== false,
         autoResumeDelaySec: Number(nextAlerts.autoResumeDelaySec) || 25,
         displayName: currentProfile?.displayName || 'SpotRace'
       }).catch(() => {});
@@ -192,6 +199,10 @@ export function App() {
         ...prev,
         ...data
       }));
+      if (data.pendingOledLaunch) {
+        consumeOledLaunch().catch(() => {});
+        setOledOpen(true);
+      }
     });
     const unsubDl = subscribeApkDownloadProgress((p) => {
       if (p?.phase === 'error') setUpdateProgress(null);
@@ -578,17 +589,17 @@ export function App() {
         </div>
       )}
 
-      {nativeApp && !live.hasNotificationAccess && (
+      {nativeApp && !live.hasNotificationAccess && !live.hasBroadcastSignal && (
         <div className="notice-bar anim-in" style={{ '--delay': '40ms' }}>
           <span>
-            <strong>Izin Notifikasi belum aktif.</strong> Jika terkunci <em>&ldquo;Demi keamanan&rdquo;</em>: buka <strong>Info Aplikasi → ⋮ → Izinkan setelan terbatas</strong>, lalu aktifkan Akses Notifikasi.
+            <strong>Cara termudah (tanpa &ldquo;Setelan Terbatas&rdquo;):</strong> buka Spotify → Pengaturan → Aplikasi &amp; Perangkat → aktifkan <strong>Status Siaran Perangkat</strong>. Atau buka <strong>Info Aplikasi → ⋮ → Izinkan setelan terbatas</strong>.
           </span>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-primary" style={{ height: 32 }} onClick={() => openSpotifyApp()}>
+              Buka Spotify
+            </button>
             <button type="button" className="btn-secondary" style={{ height: 32 }} onClick={() => openAppInfoSettings()}>
               Info Aplikasi (⋮)
-            </button>
-            <button type="button" className="btn-primary" style={{ height: 32 }} onClick={() => setTutorialOpen(true)}>
-              Panduan
             </button>
           </div>
         </div>
@@ -715,7 +726,9 @@ export function App() {
             </span>
             {nativeApp && (
               <span className="small-pill brand">
-                {live.serviceRunning ? `Guard 24/7${live.autoResumeCount > 0 ? ` · ${live.autoResumeCount}× auto-resume` : ''}` : 'Guard Standby'}
+                {live.serviceRunning
+                  ? `Guard 24/7 (${live.hasNotificationAccess ? 'Notif' : live.hasBroadcastSignal ? 'Broadcast' : 'Fallback'})${live.autoResumeCount > 0 ? ` · ${live.autoResumeCount}×` : ''}`
+                  : 'Guard Standby'}
               </span>
             )}
           </div>

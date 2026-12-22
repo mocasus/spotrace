@@ -1,6 +1,7 @@
 package id.spotrace.companion;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioManager;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
@@ -27,9 +28,12 @@ public final class SpotStateHolder {
     public static volatile double batteryTempC = 30.0;
     public static volatile boolean isCharging = false;
     public static volatile long lastPlayingAtMs = 0L;
+    public static volatile long lastBroadcastAtMs = 0L;
+    public static volatile String detectionSource = "none"; // media_session | broadcast | none
     public static volatile MediaSession.Token spotifyToken = null;
     public static volatile int autoResumeCount = 0;
     public static volatile long lastAutoResumeAtMs = 0L;
+    public static volatile boolean pendingOledLaunch = false;
 
     private SpotStateHolder() {}
 
@@ -49,6 +53,42 @@ public final class SpotStateHolder {
             "enabled_notification_listeners"
         );
         return enabled != null && enabled.contains(pkg);
+    }
+
+    public static boolean hasBroadcastSignal() {
+        return lastBroadcastAtMs > 0L && (System.currentTimeMillis() - lastBroadcastAtMs) < 12 * 60 * 60 * 1000L;
+    }
+
+    public static boolean canMonitorSpotify(Context ctx) {
+        return hasNotificationAccess(ctx) || hasBroadcastSignal();
+    }
+
+    public static boolean launchSpotifyApp(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            Intent intent = ctx.getPackageManager().getLaunchIntentForPackage("com.spotify.music");
+            if (intent == null) return false;
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean launchSpotRaceOled(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            pendingOledLaunch = true;
+            Intent intent = new Intent(ctx, MainActivity.class);
+            intent.putExtra("open_oled", true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            ctx.startActivity(intent);
+            notifyListeners(ctx);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static boolean sendMediaAction(Context ctx, String action) {
@@ -78,7 +118,7 @@ public final class SpotStateHolder {
         } catch (Exception ignored) {
         }
 
-        // Fallback: standard Android Bluetooth-style media key event
+        // Fallback: standard Android Bluetooth-style media key event (works even WITHOUT NotificationListenerService!)
         try {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
@@ -111,6 +151,9 @@ public final class SpotStateHolder {
         JSObject obj = new JSObject();
         obj.put("serviceRunning", serviceRunning);
         obj.put("hasNotificationAccess", hasNotificationAccess(ctx));
+        obj.put("hasBroadcastSignal", hasBroadcastSignal());
+        obj.put("canMonitorSpotify", canMonitorSpotify(ctx));
+        obj.put("detectionSource", detectionSource);
         obj.put("isPlaying", isPlaying);
         obj.put("isOnline", isOnline);
         obj.put("trackTitle", trackTitle != null ? trackTitle : "");
@@ -121,6 +164,7 @@ public final class SpotStateHolder {
         obj.put("isCharging", isCharging);
         obj.put("autoResumeCount", autoResumeCount);
         obj.put("lastAutoResumeAtMs", lastAutoResumeAtMs);
+        obj.put("pendingOledLaunch", pendingOledLaunch);
         return obj;
     }
 

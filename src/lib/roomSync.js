@@ -17,6 +17,7 @@ export const DEFAULT_ALERTS = {
   notifyRecovery: true,
   notifyOvertake: true,
   autoResumeEnabled: true,
+  remoteControlEnabled: true,
   autoResumeDelaySec: 25,
   dailyGoalMin: 600,
   oledDimOpacity: 0.72

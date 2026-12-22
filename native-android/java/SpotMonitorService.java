@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -26,16 +27,21 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SpotMonitorService extends Service {
     public static final String PREFS_NAME = "spotrace_guard_prefs";
@@ -46,12 +52,18 @@ public class SpotMonitorService extends Service {
     private static final long ALERT_COOLDOWN_MS = 5 * 60 * 1000L;
     private static final long AUTO_RESUME_COOLDOWN_MS = 60 * 1000L;
 
+    // Official Spotify Android Device Broadcast Status actions (needs ZERO Restricted Settings!)
+    private static final String SPOTIFY_META_CHANGED = "com.spotify.music.metadatachanged";
+    private static final String SPOTIFY_PLAYBACK_CHANGED = "com.spotify.music.playbackstatechanged";
+    private static final String SPOTIFY_QUEUE_CHANGED = "com.spotify.music.queuechanged";
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService tgPollExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean serviceAlive = new AtomicBoolean(false);
     private PowerManager.WakeLock wakeLock;
 
     private long stoppedSinceMs = 0L;
-    private long offlineSinceMs = 0L;
     private long lastStopAlertMs = 0L;
     private long lastTempAlertMs = 0L;
     private boolean alertedStop = false;
@@ -74,6 +86,32 @@ public class SpotMonitorService extends Service {
         }
     };
 
+    private final BroadcastReceiver spotifyBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            SpotStateHolder.lastBroadcastAtMs = System.currentTimeMillis();
+            SpotStateHolder.detectionSource = "broadcast";
+
+            if (SPOTIFY_META_CHANGED.equals(action)) {
+                String track = intent.getStringExtra("track");
+                String artist = intent.getStringExtra("artist");
+                String album = intent.getStringExtra("album");
+                if (track != null) SpotStateHolder.trackTitle = track;
+                if (artist != null) SpotStateHolder.trackArtist = artist;
+                if (album != null) SpotStateHolder.trackAlbum = album;
+            } else if (SPOTIFY_PLAYBACK_CHANGED.equals(action)) {
+                boolean playing = intent.getBooleanExtra("playing", false);
+                SpotStateHolder.isPlaying = playing;
+                if (playing) {
+                    SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+                }
+            }
+            SpotStateHolder.notifyListeners(context);
+        }
+    };
+
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -85,6 +123,7 @@ public class SpotMonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        serviceAlive.set(true);
         createNotificationChannel();
         Notification notif = buildNotification("Memulai pemantauan Spotify 24/7...");
         if (Build.VERSION.SDK_INT >= 34) {
@@ -101,8 +140,20 @@ public class SpotMonitorService extends Service {
         }
 
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+
+        IntentFilter spFilter = new IntentFilter();
+        spFilter.addAction(SPOTIFY_META_CHANGED);
+        spFilter.addAction(SPOTIFY_PLAYBACK_CHANGED);
+        spFilter.addAction(SPOTIFY_QUEUE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(spotifyBroadcastReceiver, spFilter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(spotifyBroadcastReceiver, spFilter);
+        }
+
         SpotStateHolder.serviceRunning = true;
         handler.post(ticker);
+        startTelegramRemotePollLoop();
     }
 
     @Override
@@ -113,15 +164,21 @@ public class SpotMonitorService extends Service {
 
     @Override
     public void onDestroy() {
+        serviceAlive.set(false);
         handler.removeCallbacksAndMessages(null);
         try {
             unregisterReceiver(batteryReceiver);
+        } catch (Exception ignored) {
+        }
+        try {
+            unregisterReceiver(spotifyBroadcastReceiver);
         } catch (Exception ignored) {
         }
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }
         netExecutor.shutdownNow();
+        tgPollExecutor.shutdownNow();
         SpotStateHolder.serviceRunning = false;
         SpotStateHolder.notifyListeners(this);
         super.onDestroy();
@@ -135,12 +192,26 @@ public class SpotMonitorService extends Service {
     private void pollStateAndEvaluateAlerts() {
         boolean online = isDeviceOnline();
         SpotStateHolder.isOnline = online;
-        pollSpotifyMediaSession();
+
+        if (SpotStateHolder.hasNotificationAccess(this)) {
+            pollSpotifyMediaSession();
+        } else if (!SpotStateHolder.hasBroadcastSignal()) {
+            // Safe coarse fallback: check if any audio stream is actively playing
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null && am.isMusicActive()) {
+                    SpotStateHolder.isPlaying = true;
+                    SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         SpotStateHolder.notifyListeners(this);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean enabled = prefs.getBoolean("enabled", true);
-        String botToken = prefs.getString("botToken", "").trim();
+        String botToken = cleanBotToken(prefs.getString("botToken", ""));
         String chatId = prefs.getString("chatId", "").trim();
         int stopAlertSec = prefs.getInt("stopAlertSec", 60);
         double tempAlertC = prefs.getFloat("tempAlertC", 42f);
@@ -151,12 +222,11 @@ public class SpotMonitorService extends Service {
 
         long now = System.currentTimeMillis();
 
-        // Safe MediaSession Auto-Resume Watchdog (standard Bluetooth-style PLAY key; online & cool temp only)
+        // Safe MediaSession / MediaKey Auto-Resume Watchdog (works even WITHOUT NotificationListenerService!)
         if (autoResumeEnabled
             && online
             && !SpotStateHolder.isPlaying
-            && SpotStateHolder.batteryTempC < tempAlertC
-            && SpotStateHolder.hasNotificationAccess(this)) {
+            && SpotStateHolder.batteryTempC < tempAlertC) {
             if (stoppedSinceMs == 0L) stoppedSinceMs = now;
             long downSec = (now - stoppedSinceMs) / 1000L;
             if (downSec >= autoResumeDelaySec && now - SpotStateHolder.lastAutoResumeAtMs >= AUTO_RESUME_COOLDOWN_MS) {
@@ -169,25 +239,17 @@ public class SpotMonitorService extends Service {
             }
         }
 
-        // Notification status line
         String statusLine = !online
             ? "Offline · Menunggu koneksi"
             : SpotStateHolder.isPlaying
                 ? "Playing: " + (SpotStateHolder.trackTitle.isEmpty() ? "Spotify" : SpotStateHolder.trackTitle)
                 : "Paused / Standby";
         String fullText = statusLine + " · " + SpotStateHolder.batteryPct + "% · "
-            + String.format(java.util.Locale.US, "%.1f°C", SpotStateHolder.batteryTempC);
+            + String.format(Locale.US, "%.1f°C", SpotStateHolder.batteryTempC);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NOTIF_ID, buildNotification(fullText));
 
         if (!enabled || botToken.isEmpty() || chatId.isEmpty()) return;
-
-        // Track stopped / offline alerts
-        if (!online) {
-            if (offlineSinceMs == 0L) offlineSinceMs = now;
-        } else {
-            offlineSinceMs = 0L;
-        }
 
         if (!SpotStateHolder.isPlaying || !online) {
             if (stoppedSinceMs == 0L) stoppedSinceMs = now;
@@ -202,7 +264,9 @@ public class SpotMonitorService extends Service {
                     "⚠️ [" + displayName + "] " + reason + " selama " + downSec + " detik.\n"
                         + "Lagu terakhir: " + (SpotStateHolder.trackTitle.isEmpty() ? "-" : SpotStateHolder.trackTitle) + "\n"
                         + "Baterai: " + SpotStateHolder.batteryPct + "% ("
-                        + String.format(java.util.Locale.US, "%.1f°C", SpotStateHolder.batteryTempC) + ")"
+                        + String.format(Locale.US, "%.1f°C", SpotStateHolder.batteryTempC) + ")\n"
+                        + "Ketik /play untuk coba lanjutkan dari Telegram.",
+                    false
                 );
             }
         } else {
@@ -211,29 +275,30 @@ public class SpotMonitorService extends Service {
                     botToken,
                     chatId,
                     "✅ [" + displayName + "] Spotify kembali PLAYING & Online!\n"
-                        + "Lagu: " + (SpotStateHolder.trackTitle.isEmpty() ? "Spotify" : SpotStateHolder.trackTitle)
+                        + "Lagu: " + (SpotStateHolder.trackTitle.isEmpty() ? "Spotify" : SpotStateHolder.trackTitle),
+                    false
                 );
             }
             stoppedSinceMs = 0L;
             alertedStop = false;
         }
 
-        // Overheat safety alert
         if (SpotStateHolder.batteryTempC >= tempAlertC && now - lastTempAlertMs >= ALERT_COOLDOWN_MS) {
             lastTempAlertMs = now;
             sendTelegramAsync(
                 botToken,
                 chatId,
-                "🌡️ [" + displayName + "] Peringatan suhu baterai tinggi: "
-                    + String.format(java.util.Locale.US, "%.1f°C", SpotStateHolder.batteryTempC)
-                    + " (" + SpotStateHolder.batteryPct + "%). Sebaiknya lepas charger / dinginkan HP!"
+                "🌡️ [" + displayName + "] Suhu baterai tinggi: "
+                    + String.format(Locale.US, "%.1f°C", SpotStateHolder.batteryTempC)
+                    + " (" + SpotStateHolder.batteryPct + "%). Lepas charger / dinginkan HP!\n"
+                    + "Ketik /pause untuk jeda sementara.",
+                false
             );
         }
     }
 
     private void pollSpotifyMediaSession() {
         try {
-            if (!SpotStateHolder.hasNotificationAccess(this)) return;
             MediaSessionManager mgr = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (mgr == null) return;
             ComponentName cn = new ComponentName(this, SpotMediaListenerService.class);
@@ -243,6 +308,7 @@ public class SpotMonitorService extends Service {
                 if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
                 found = true;
                 SpotStateHolder.spotifyToken = mc.getSessionToken();
+                SpotStateHolder.detectionSource = "media_session";
                 PlaybackState ps = mc.getPlaybackState();
                 boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
                 SpotStateHolder.isPlaying = playing;
@@ -258,8 +324,155 @@ public class SpotMonitorService extends Service {
                 }
                 break;
             }
-            if (!found) {
+            if (!found && !SpotStateHolder.hasBroadcastSignal()) {
                 SpotStateHolder.isPlaying = false;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startTelegramRemotePollLoop() {
+        tgPollExecutor.execute(() -> {
+            while (serviceAlive.get() && !Thread.currentThread().isInterrupted()) {
+                try {
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    boolean remoteEnabled = prefs.getBoolean("remoteControlEnabled", true);
+                    String botToken = cleanBotToken(prefs.getString("botToken", ""));
+                    String chatId = prefs.getString("chatId", "").trim();
+
+                    if (!remoteEnabled || botToken.isEmpty() || chatId.isEmpty() || !isDeviceOnline()) {
+                        Thread.sleep(6000L);
+                        continue;
+                    }
+
+                    long offset = prefs.getLong("tgLastUpdateId", 0L);
+                    String urlStr = "https://api.telegram.org/bot" + botToken + "/getUpdates?timeout=20&offset=" + offset;
+                    HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(28000);
+
+                    int code = conn.getResponseCode();
+                    String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                    conn.disconnect();
+
+                    if (code < 200 || code >= 300 || body.isEmpty()) {
+                        Thread.sleep(5000L);
+                        continue;
+                    }
+
+                    JSONObject root = new JSONObject(body);
+                    if (!root.optBoolean("ok", false)) {
+                        Thread.sleep(5000L);
+                        continue;
+                    }
+
+                    JSONArray results = root.optJSONArray("result");
+                    if (results != null && results.length() > 0) {
+                        long nextOffset = offset;
+                        for (int i = 0; i < results.length(); i++) {
+                            JSONObject upd = results.optJSONObject(i);
+                            if (upd == null) continue;
+                            long uid = upd.optLong("update_id", 0L);
+                            if (uid >= nextOffset) nextOffset = uid + 1;
+
+                            JSONObject msg = upd.optJSONObject("message");
+                            if (msg == null) continue;
+                            JSONObject chat = msg.optJSONObject("chat");
+                            String fromChatId = chat != null ? String.valueOf(chat.optLong("id", 0L)) : "";
+                            if (fromChatId.equals("0") && chat != null) {
+                                fromChatId = chat.optString("id", "").trim();
+                            }
+
+                            // Strict security: only accept commands from the configured owner Chat ID!
+                            if (!chatId.equals(fromChatId)) continue;
+
+                            String text = msg.optString("text", "").trim();
+                            if (!text.isEmpty()) {
+                                handleTelegramCommand(botToken, chatId, text, prefs);
+                            }
+                        }
+                        prefs.edit().putLong("tgLastUpdateId", nextOffset).apply();
+                    }
+                } catch (InterruptedException e) {
+                    break;
+                } catch (Exception ignored) {
+                    try {
+                        Thread.sleep(5000L);
+                    } catch (InterruptedException ie) {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    private void handleTelegramCommand(String botToken, String chatId, String rawText, SharedPreferences prefs) {
+        String cmd = rawText.toLowerCase(Locale.US).trim();
+        // Strip @botusername suffix if sent in group
+        int atIdx = cmd.indexOf('@');
+        if (atIdx > 0) cmd = cmd.substring(0, atIdx).trim();
+        String name = prefs.getString("displayName", "SpotRace");
+
+        try {
+            if (cmd.startsWith("/start") || cmd.startsWith("/help") || cmd.equals("help")) {
+                sendTelegramSync(
+                    botToken,
+                    chatId,
+                    "🎛️ Remote Control SpotRace (" + name + ")\n"
+                        + "Pilih tombol di bawah atau ketik perintah:\n"
+                        + "• /status — cek lagu, baterai, suhu\n"
+                        + "• /play — putar / lanjutkan Spotify\n"
+                        + "• /pause — jeda Spotify\n"
+                        + "• /next — lagu berikutnya\n"
+                        + "• /prev — lagu sebelumnya\n"
+                        + "• /spotify — buka app Spotify\n"
+                        + "• /oled — aktifkan Mode OLED\n"
+                        + "• /autoresume on | off — atur watchdog 24/7",
+                    true
+                );
+            } else if (cmd.startsWith("/status") || cmd.contains("status")) {
+                boolean ar = prefs.getBoolean("autoResumeEnabled", true);
+                String src = SpotStateHolder.hasNotificationAccess(this)
+                    ? "Akses Notifikasi"
+                    : SpotStateHolder.hasBroadcastSignal()
+                        ? "Spotify Broadcast"
+                        : "Media Fallback";
+                String reply = "📊 Status HP " + name + "\n"
+                    + "State: " + (SpotStateHolder.isPlaying ? "▶️ PLAYING" : "⏸ PAUSED / IDLE") + "\n"
+                    + "Koneksi: " + (SpotStateHolder.isOnline ? "🌐 Online" : "⚠️ Offline") + "\n"
+                    + "Lagu: " + (SpotStateHolder.trackTitle.isEmpty() ? "-" : SpotStateHolder.trackTitle)
+                    + (SpotStateHolder.trackArtist.isEmpty() ? "" : " — " + SpotStateHolder.trackArtist) + "\n"
+                    + "Baterai: " + SpotStateHolder.batteryPct + "%"
+                    + (SpotStateHolder.isCharging ? " ⚡" : "") + " · "
+                    + String.format(Locale.US, "%.1f°C", SpotStateHolder.batteryTempC) + "\n"
+                    + "Auto-Resume: " + (ar ? "ON" : "OFF") + " (" + SpotStateHolder.autoResumeCount + "×)\n"
+                    + "Sensor: " + src;
+                sendTelegramSync(botToken, chatId, reply, true);
+            } else if (cmd.startsWith("/play") || cmd.contains("▶️ play")) {
+                boolean ok = SpotStateHolder.sendMediaAction(this, "play");
+                sendTelegramSync(botToken, chatId, ok ? "▶️ Perintah PLAY dikirim ke Spotify!" : "⚠️ Gagal mengirim PLAY — coba /spotify dulu.", true);
+            } else if (cmd.startsWith("/pause") || cmd.contains("⏸ pause")) {
+                boolean ok = SpotStateHolder.sendMediaAction(this, "pause");
+                sendTelegramSync(botToken, chatId, ok ? "⏸ Perintah PAUSE dikirim ke Spotify." : "⚠️ Gagal mengirim PAUSE.", true);
+            } else if (cmd.startsWith("/next") || cmd.contains("⏭ next")) {
+                boolean ok = SpotStateHolder.sendMediaAction(this, "next");
+                sendTelegramSync(botToken, chatId, ok ? "⏭ Pindah ke lagu berikutnya!" : "⚠️ Gagal mengirim NEXT.", true);
+            } else if (cmd.startsWith("/prev") || cmd.contains("⏮ prev")) {
+                boolean ok = SpotStateHolder.sendMediaAction(this, "prev");
+                sendTelegramSync(botToken, chatId, ok ? "⏮ Kembali ke lagu sebelumnya!" : "⚠️ Gagal mengirim PREV.", true);
+            } else if (cmd.startsWith("/spotify") || cmd.contains("buka spotify")) {
+                boolean ok = SpotStateHolder.launchSpotifyApp(this);
+                sendTelegramSync(botToken, chatId, ok ? "🎵 Membuka app Spotify di HP!" : "⚠️ App Spotify tidak ditemukan di HP.", true);
+            } else if (cmd.startsWith("/oled") || cmd.contains("mode oled")) {
+                boolean ok = SpotStateHolder.launchSpotRaceOled(this);
+                sendTelegramSync(botToken, chatId, ok ? "🌙 Mode OLED diaktifkan di layar HP!" : "⚠️ Gagal membuka Mode OLED.", true);
+            } else if (cmd.startsWith("/autoresume off")) {
+                prefs.edit().putBoolean("autoResumeEnabled", false).apply();
+                sendTelegramSync(botToken, chatId, "🛑 Auto-Resume Guard dimatikan.", true);
+            } else if (cmd.startsWith("/autoresume on") || cmd.startsWith("/autoresume")) {
+                prefs.edit().putBoolean("autoResumeEnabled", true).apply();
+                sendTelegramSync(botToken, chatId, "🔄 Auto-Resume Guard diaktifkan!", true);
             }
         } catch (Exception ignored) {
         }
@@ -278,21 +491,44 @@ public class SpotMonitorService extends Service {
         }
     }
 
-    private void sendTelegramAsync(String botToken, String chatId, String message) {
+    public static String cleanBotToken(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("\\s+", "");
+        if (s.toLowerCase(Locale.US).startsWith("bot") && s.contains(":")) {
+            s = s.substring(3);
+        }
+        return s;
+    }
+
+    private void sendTelegramAsync(String botToken, String chatId, String message, boolean withKeyboard) {
         netExecutor.execute(() -> {
             try {
-                sendTelegramSync(botToken, chatId, message);
+                sendTelegramSync(botToken, chatId, message, withKeyboard);
             } catch (Exception ignored) {
             }
         });
     }
 
-    public static void sendTelegramSync(String botToken, String chatId, String message) throws Exception {
-        String urlStr = "https://api.telegram.org/bot" + URLEncoder.encode(botToken, "UTF-8") + "/sendMessage";
+    public static void sendTelegramSync(String rawToken, String rawChatId, String message) throws Exception {
+        sendTelegramSync(rawToken, rawChatId, message, false);
+    }
+
+    public static void sendTelegramSync(String rawToken, String rawChatId, String message, boolean withKeyboard) throws Exception {
+        String botToken = cleanBotToken(rawToken);
+        String chatId = rawChatId != null ? rawChatId.trim() : "";
+        if (botToken.isEmpty() || !botToken.contains(":")) {
+            throw new Exception("Format Bot Token salah (harus seperti 123456:ABC...).");
+        }
+        if (chatId.isEmpty()) {
+            throw new Exception("Chat ID Telegram wajib diisi.");
+        }
+
+        // CRITICAL FIX: DO NOT URL-encode ':' inside Bot Token!
+        String urlStr = "https://api.telegram.org/bot" + botToken + "/sendMessage";
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(10000);
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(12000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 
@@ -300,15 +536,47 @@ public class SpotMonitorService extends Service {
         body.put("chat_id", chatId);
         body.put("text", message);
 
+        if (withKeyboard) {
+            JSONArray rows = new JSONArray();
+            rows.put(new JSONArray().put("📊 Status").put("▶️ Play").put("⏸ Pause"));
+            rows.put(new JSONArray().put("⏮ Prev").put("⏭ Next").put("🌙 Mode OLED"));
+            rows.put(new JSONArray().put("🎵 Buka Spotify").put("/autoresume on").put("/autoresume off"));
+            JSONObject kb = new JSONObject();
+            kb.put("keyboard", rows);
+            kb.put("resize_keyboard", true);
+            body.put("reply_markup", kb);
+        }
+
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         try (OutputStream os = conn.getOutputStream()) {
             os.write(bytes);
         }
         int code = conn.getResponseCode();
+        String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
         conn.disconnect();
+
         if (code < 200 || code >= 300) {
-            throw new Exception("Telegram HTTP " + code);
+            String desc = "Telegram HTTP " + code;
+            try {
+                JSONObject errJson = new JSONObject(resp);
+                if (errJson.has("description")) desc = errJson.getString("description");
+            } catch (Exception ignored) {
+            }
+            throw new Exception(desc);
         }
+    }
+
+    private static String readStream(InputStream is) {
+        if (is == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+        } catch (Exception ignored) {
+        }
+        return sb.toString();
     }
 
     private void createNotificationChannel() {
@@ -318,7 +586,7 @@ public class SpotMonitorService extends Service {
                 "SpotRace Guard 24/7",
                 NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Menjaga pemantauan status Spotify, suhu baterai, dan alert Telegram.");
+            ch.setDescription("Menjaga pemantauan status Spotify, suhu baterai, dan remote control Telegram.");
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
         }

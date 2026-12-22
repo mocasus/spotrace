@@ -29,19 +29,38 @@ export async function configureSpotAlerts(config) {
   return true;
 }
 
-export async function sendTelegramMessage({ botToken, chatId, text }) {
-  if (!botToken || !chatId) return { ok: false };
-  const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+function cleanBotToken(raw) {
+  let s = String(raw || '').trim().replace(/\s+/g, '');
+  if (s.toLowerCase().startsWith('bot') && s.includes(':')) s = s.slice(3);
+  return s;
+}
+
+export async function sendTelegramMessage({ botToken, chatId, text, withKeyboard = false }) {
+  const token = cleanBotToken(botToken);
+  const cid = String(chatId || '').trim();
+  if (!token || !token.includes(':') || !cid) {
+    throw new Error('Format Bot Token (123456:ABC...) atau Chat ID belum valid.');
+  }
+  const payload = { chat_id: cid, text };
+  if (withKeyboard) {
+    payload.reply_markup = {
+      keyboard: [
+        ['📊 Status', '▶️ Play', '⏸ Pause'],
+        ['⏮ Prev', '⏭ Next', '🌙 Mode OLED'],
+        ['🎵 Buka Spotify', '/autoresume on', '/autoresume off']
+      ],
+      resize_keyboard: true
+    };
+  }
+  // CRITICAL: Do NOT encodeURIComponent(token) because ':' must remain literal!
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text
-    })
+    body: JSON.stringify(payload)
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
-    throw new Error(data.description || 'Gagal mengirim pesan Telegram. Cek Bot Token & Chat ID.');
+    throw new Error(data.description || `Gagal mengirim pesan Telegram (HTTP ${res.status}).`);
   }
   return { ok: true };
 }
@@ -50,8 +69,20 @@ export async function testTelegramAlert({ botToken, chatId, displayName }) {
   if (isNativeAndroid()) {
     return SpotMonitor.testTelegram({ botToken, chatId, displayName });
   }
-  const text = `✅ Tes alert SpotRace berhasil untuk ${displayName || 'User'}! Notif akan masuk kalau Spotify berhenti / HP offline / suhu baterai tinggi / peringkat disalip.`;
-  return sendTelegramMessage({ botToken, chatId, text });
+  const text = `✅ Tes alert SpotRace berhasil untuk ${displayName || 'User'}!\nBot remote control aktif — ketik /help atau tekan tombol di bawah untuk mengontrol HP dari Telegram.`;
+  return sendTelegramMessage({ botToken, chatId, text, withKeyboard: true });
+}
+
+export async function consumeOledLaunch() {
+  if (!isNativeAndroid()) return false;
+  const res = await SpotMonitor.consumeOledLaunch();
+  return !!res?.open;
+}
+
+export async function openSpotifyApp() {
+  if (!isNativeAndroid()) return false;
+  const res = await SpotMonitor.openSpotifyApp();
+  return !!res?.ok;
 }
 
 export async function openNotificationAccess() {
