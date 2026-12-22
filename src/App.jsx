@@ -1,0 +1,592 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BatteryCharging,
+  BatteryMedium,
+  Copy,
+  Disc3,
+  Flame,
+  Headphones,
+  Moon,
+  Play,
+  RefreshCw,
+  Settings,
+  Square,
+  Thermometer,
+  Trophy,
+  Wifi,
+  WifiOff
+} from 'lucide-react';
+import { Lobby } from './components/Lobby';
+import { OledSaver } from './components/OledSaver';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  dayKey,
+  fmtMinutes,
+  fmtRelative,
+  isHeartbeatFresh,
+  makeId,
+  weekKey
+} from './lib/format';
+import {
+  configureSpotAlerts,
+  getSpotStatus,
+  isNativeAndroid,
+  startSpotMonitorService,
+  stopSpotMonitorService,
+  subscribeSpotStatus
+} from './lib/nativeBridge';
+import {
+  clearProfile,
+  createOrJoinRoom,
+  fetchRoomSnapshot,
+  loadAlerts,
+  loadProfile,
+  pushMemberHeartbeat,
+  pushTrackLog,
+  saveAlerts,
+  saveProfile,
+  subscribeRoom
+} from './lib/roomSync';
+import { isSupabaseConfigured } from './lib/supabase';
+
+const DEFAULT_LIVE = {
+  serviceRunning: false,
+  hasNotificationAccess: false,
+  isPlaying: false,
+  isOnline: true,
+  trackTitle: '',
+  trackArtist: '',
+  trackAlbum: '',
+  batteryPct: 100,
+  batteryTempC: 32.0,
+  isCharging: false
+};
+
+export function App() {
+  const nativeApp = isNativeAndroid();
+  const [profile, setProfile] = useState(() => loadProfile());
+  const [alerts, setAlerts] = useState(() => loadAlerts());
+  const [live, setLive] = useState(DEFAULT_LIVE);
+  const [members, setMembers] = useState([]);
+  const [logs, setLogs] = useState([]);
+  const [range, setRange] = useState('today'); // today | week | total
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [oledOpen, setOledOpen] = useState(false);
+  const [simPlaying, setSimPlaying] = useState(false);
+  const [toast, setToast] = useState('');
+
+  const profileRef = useRef(profile);
+  const liveRef = useRef(live);
+  const lastTrackRef = useRef('');
+  const lastTrackStartRef = useRef(0);
+  const toastTimerRef = useRef(null);
+  profileRef.current = profile;
+  liveRef.current = live;
+
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2600);
+  }, []);
+
+  const syncAlertsToNative = useCallback(
+    async (nextAlerts, currentProfile) => {
+      if (!nativeApp) return;
+      await configureSpotAlerts({
+        enabled: nextAlerts.enabled !== false,
+        botToken: nextAlerts.botToken || '',
+        chatId: nextAlerts.chatId || '',
+        stopAlertSec: Number(nextAlerts.stopAlertSec) || 60,
+        tempAlertC: Number(nextAlerts.tempAlertC) || 42,
+        notifyRecovery: nextAlerts.notifyRecovery !== false,
+        displayName: currentProfile?.displayName || 'SpotRace'
+      }).catch(() => {});
+    },
+    [nativeApp]
+  );
+
+  const buildLocalMemberRow = useCallback((prof, liveState) => {
+    if (!prof) return null;
+    return {
+      id: prof.memberId,
+      room_code: prof.roomCode,
+      display_name: prof.displayName,
+      is_playing: !!liveState.isPlaying,
+      is_online: liveState.isOnline !== false,
+      track_title: liveState.trackTitle || '',
+      track_artist: liveState.trackArtist || '',
+      track_album: liveState.trackAlbum || '',
+      battery_pct: Math.round(Number(liveState.batteryPct) || 0),
+      battery_temp_c: Number(liveState.batteryTempC) || 0,
+      is_charging: !!liveState.isCharging,
+      minutes_today: Number(prof.minutesToday) || 0,
+      minutes_week: Number(prof.minutesWeek) || 0,
+      minutes_total: Number(prof.minutesTotal) || 0,
+      streak_days: Number(prof.streakDays) || 1,
+      today_key: prof.todayKey || dayKey(),
+      week_key: prof.weekKey || weekKey(),
+      last_heartbeat_at: new Date().toISOString()
+    };
+  }, []);
+
+  const loadRoom = useCallback(async () => {
+    const prof = profileRef.current;
+    if (!prof) return;
+    try {
+      const localRow = buildLocalMemberRow(prof, liveRef.current);
+      const snap = await fetchRoomSnapshot(prof.roomCode, localRow);
+      setMembers(snap.members || []);
+      setLogs(snap.logs || []);
+    } catch {
+      // keep existing UI state on transient offline error
+    }
+  }, [buildLocalMemberRow]);
+
+  // Subscribe to Native Android SpotMonitor events
+  useEffect(() => {
+    if (!nativeApp) return undefined;
+    const unsub = subscribeSpotStatus((data) => {
+      if (!data) return;
+      setLive((prev) => ({
+        ...prev,
+        ...data
+      }));
+    });
+    getSpotStatus()
+      .then((data) => {
+        if (data) setLive((prev) => ({ ...prev, ...data }));
+      })
+      .catch(() => {});
+    return unsub;
+  }, [nativeApp]);
+
+  // When entering room on native Android, sync alert config & auto-start Foreground Service
+  useEffect(() => {
+    if (!profile) return;
+    loadRoom();
+    if (nativeApp) {
+      syncAlertsToNative(alerts, profile);
+      startSpotMonitorService().catch(() => {});
+    }
+  }, [profile?.roomCode, nativeApp, loadRoom, syncAlertsToNative]);
+
+  // Supabase Realtime subscription
+  useEffect(() => {
+    if (!profile?.roomCode) return undefined;
+    const unsub = subscribeRoom(profile.roomCode, {
+      onMember: (row) => {
+        setMembers((prev) => {
+          const exists = prev.some((m) => m.id === row.id);
+          return exists ? prev.map((m) => (m.id === row.id ? row : m)) : [...prev, row];
+        });
+      },
+      onLog: (row) => {
+        setLogs((prev) => {
+          if (prev.some((l) => l.id === row.id)) return prev;
+          return [row, ...prev].slice(0, 20);
+        });
+      }
+    });
+    return unsub;
+  }, [profile?.roomCode]);
+
+  // Count online playing minutes accurately & log tracks
+  useEffect(() => {
+    if (!profile) return undefined;
+    const timer = setInterval(() => {
+      const prof = profileRef.current;
+      const st = liveRef.current;
+      if (!prof) return;
+
+      const tk = dayKey();
+      const wk = weekKey();
+      let nextProf = { ...prof };
+      let changed = false;
+
+      if (nextProf.todayKey !== tk) {
+        nextProf.streakDays = nextProf.minutesToday >= 10 ? (nextProf.streakDays || 0) + 1 : 1;
+        nextProf.minutesToday = 0;
+        nextProf.todayKey = tk;
+        changed = true;
+      }
+      if (nextProf.weekKey !== wk) {
+        nextProf.minutesWeek = 0;
+        nextProf.weekKey = wk;
+        changed = true;
+      }
+
+      const online = typeof navigator !== 'undefined' ? navigator.onLine !== false && st.isOnline !== false : st.isOnline !== false;
+      const activelyPlaying = st.isPlaying && online;
+
+      if (activelyPlaying) {
+        const inc = 10 / 60; // 10-second tick
+        nextProf.minutesToday = +(Number(nextProf.minutesToday || 0) + inc).toFixed(2);
+        nextProf.minutesWeek = +(Number(nextProf.minutesWeek || 0) + inc).toFixed(2);
+        nextProf.minutesTotal = +(Number(nextProf.minutesTotal || 0) + inc).toFixed(2);
+        changed = true;
+
+        const trackSig = `${st.trackTitle || ''}|${st.trackArtist || ''}`;
+        if (st.trackTitle && trackSig !== lastTrackRef.current) {
+          if (lastTrackRef.current && lastTrackStartRef.current > 0) {
+            const [prevTitle, prevArtist] = lastTrackRef.current.split('|');
+            const sec = Math.max(10, Math.round((Date.now() - lastTrackStartRef.current) / 1000));
+            pushTrackLog({
+              id: makeId('log'),
+              room_code: nextProf.roomCode,
+              member_id: nextProf.memberId,
+              member_name: nextProf.displayName,
+              track_title: prevTitle,
+              track_artist: prevArtist || '',
+              seconds_listened: sec,
+              played_at_ms: Date.now()
+            }).catch(() => {});
+          }
+          lastTrackRef.current = trackSig;
+          lastTrackStartRef.current = Date.now();
+        }
+      }
+
+      if (changed) {
+        saveProfile(nextProf);
+        setProfile(nextProf);
+      }
+    }, 10000);
+
+    return () => clearInterval(timer);
+  }, [profile?.roomCode]);
+
+  // Heartbeat push every 30s (or when playing state changes)
+  useEffect(() => {
+    if (!profile) return undefined;
+    const send = () => {
+      const row = buildLocalMemberRow(profileRef.current, liveRef.current);
+      if (!row) return;
+      pushMemberHeartbeat(row).catch(() => {});
+      setMembers((prev) => {
+        const exists = prev.some((m) => m.id === row.id);
+        return exists ? prev.map((m) => (m.id === row.id ? row : m)) : [row, ...prev];
+      });
+    };
+    send();
+    const id = setInterval(send, 30000);
+    return () => clearInterval(id);
+  }, [profile?.roomCode, live.isPlaying, live.trackTitle, live.isOnline, buildLocalMemberRow]);
+
+  // Browser simulation mode (so users can test UI without APK right away)
+  useEffect(() => {
+    if (nativeApp) return;
+    setLive((prev) => ({
+      ...prev,
+      isPlaying: simPlaying,
+      isOnline: navigator.onLine !== false,
+      trackTitle: simPlaying ? 'Lagu Simulasi (Desktop Preview)' : '',
+      trackArtist: simPlaying ? 'Install Companion APK di HP untuk baca Spotify asli' : ''
+    }));
+  }, [simPlaying, nativeApp]);
+
+  const handleEnterRoom = async (payload) => {
+    const res = await createOrJoinRoom(payload);
+    setProfile(res.profile);
+    showToast(res.demo ? 'Masuk mode demo lokal!' : `Berhasil masuk room ${res.profile.roomCode}`);
+  };
+
+  const handleLeaveRoom = () => {
+    if (nativeApp) stopSpotMonitorService().catch(() => {});
+    clearProfile();
+    setProfile(null);
+    setSettingsOpen(false);
+    setSimPlaying(false);
+  };
+
+  const handleSaveAlerts = (nextAlerts) => {
+    saveAlerts(nextAlerts);
+    setAlerts(nextAlerts);
+    syncAlertsToNative(nextAlerts, profile);
+    showToast('Pengaturan Guard & Telegram disimpan');
+  };
+
+  const handleCopyCode = async () => {
+    if (!profile?.roomCode) return;
+    try {
+      await navigator.clipboard.writeText(profile.roomCode);
+      showToast(`Kode room ${profile.roomCode} disalin`);
+    } catch {
+      showToast(`Kode room: ${profile.roomCode}`);
+    }
+  };
+
+  const sortedMembers = useMemo(() => {
+    const key = range === 'today' ? 'minutes_today' : range === 'week' ? 'minutes_week' : 'minutes_total';
+    return [...members].sort((a, b) => (Number(b[key]) || 0) - (Number(a[key]) || 0));
+  }, [members, range]);
+
+  const maxScore = useMemo(() => {
+    const key = range === 'today' ? 'minutes_today' : range === 'week' ? 'minutes_week' : 'minutes_total';
+    return Math.max(60, ...sortedMembers.map((m) => Number(m[key]) || 0));
+  }, [sortedMembers, range]);
+
+  if (!profile) {
+    return <Lobby onEnterRoom={handleEnterRoom} />;
+  }
+
+  const tempWarn = live.batteryTempC >= (Number(alerts.tempAlertC) || 42);
+  const myStatus = !live.isOnline ? 'offline' : live.isPlaying ? 'playing' : 'paused';
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">
+            <Headphones size={20} strokeWidth={2.2} />
+          </div>
+          <div>
+            <h1>SpotRace</h1>
+            <div className="brand-sub">
+              <span>{profile.roomName}</span>
+              <span>·</span>
+              <span>{profile.displayName}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <button type="button" className="room-chip mono" onClick={handleCopyCode} title="Salin kode room">
+            <Copy size={13} />
+            {profile.roomCode}
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => setOledOpen(true)}>
+            <Moon size={15} />
+            Mode OLED
+          </button>
+          <button type="button" className="icon-btn" onClick={loadRoom} title="Muat ulang data">
+            <RefreshCw size={16} />
+          </button>
+          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(true)} title="Pengaturan Guard & Telegram">
+            <Settings size={17} />
+          </button>
+        </div>
+      </header>
+
+      {!isSupabaseConfigured && (
+        <div className="notice-bar info">
+          <span>
+            Mode Demo lokal aktif. Tambahkan <strong>VITE_SUPABASE_URL</strong> &amp; <strong>VITE_SUPABASE_ANON_KEY</strong> di Vercel agar leaderboard live bareng teman.
+          </span>
+        </div>
+      )}
+
+      {nativeApp && !live.hasNotificationAccess && (
+        <div className="notice-bar">
+          <span>
+            <strong>Izin Akses Notifikasi belum aktif.</strong> Buka Pengaturan Guard → aktifkan agar APK bisa membaca lagu dari Spotify Free.
+          </span>
+          <button type="button" className="btn-secondary" style={{ height: 32 }} onClick={() => setSettingsOpen(true)}>
+            Buka Izin
+          </button>
+        </div>
+      )}
+
+      <main className="dashboard-grid">
+        {/* Left: Status HP & Now Playing */}
+        <section className="card">
+          <div className="card-head">
+            <h2 className="card-title">
+              <Activity size={17} color="#1db954" />
+              Status Perangkat Kamu
+            </h2>
+            <span className={`status-pill ${myStatus}`}>
+              <span className={`dot ${myStatus === 'playing' ? 'pulse' : ''}`} />
+              {myStatus === 'playing' ? 'Playing · Online' : myStatus === 'offline' ? 'Offline' : 'Paused / Idle'}
+            </span>
+          </div>
+
+          <div className="now-playing-box">
+            <div className="disc">
+              <Disc3 size={26} />
+            </div>
+            <div className="np-meta">
+              <div className="np-title">{live.trackTitle || (live.isPlaying ? 'Spotify sedang memutar' : 'Belum ada lagu diputar')}</div>
+              <div className="np-artist">
+                {live.trackArtist || (nativeApp ? 'Putar lagu di app resmi Spotify HP ini' : 'Gunakan tombol simulasi di bawah untuk tes')}
+              </div>
+            </div>
+          </div>
+
+          <div className="metrics-row">
+            <div className="metric-box">
+              <span className="metric-label">Hari ini</span>
+              <span className="metric-val brand num">{fmtMinutes(profile.minutesToday)}</span>
+            </div>
+            <div className="metric-box">
+              <span className="metric-label">Minggu ini</span>
+              <span className="metric-val num">{fmtMinutes(profile.minutesWeek)}</span>
+            </div>
+            <div className="metric-box">
+              <span className="metric-label">Streak</span>
+              <span className="metric-val num" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Flame size={16} color="#f59e0b" />
+                {profile.streakDays || 1}h
+              </span>
+            </div>
+          </div>
+
+          <div className="device-health num">
+            <span className="health-item">
+              {live.isOnline ? <Wifi size={15} color="#1db954" /> : <WifiOff size={15} color="#ef4444" />}
+              {live.isOnline ? 'Online' : 'Offline'}
+            </span>
+            <span className="health-item">
+              {live.isCharging ? <BatteryCharging size={15} color="#38bdf8" /> : <BatteryMedium size={15} />}
+              {live.batteryPct}%
+            </span>
+            <span className={`health-item ${tempWarn ? 'danger' : ''}`}>
+              <Thermometer size={15} />
+              {Number(live.batteryTempC || 0).toFixed(1)}°C
+              {tempWarn && ' (Panas!)'}
+            </span>
+            {nativeApp && (
+              <span className="small-pill brand">
+                {live.serviceRunning ? 'Guard 24/7 Aktif' : 'Guard Standby'}
+              </span>
+            )}
+          </div>
+
+          {!nativeApp && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+              <button
+                type="button"
+                className={simPlaying ? 'btn-danger' : 'btn-primary'}
+                onClick={() => setSimPlaying((v) => !v)}
+              >
+                {simPlaying ? <Square size={14} /> : <Play size={14} />}
+                {simPlaying ? 'Hentikan Simulasi' : 'Simulasi Playing (Demo)'}
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => setSettingsOpen(true)}>
+                Setup Telegram Alert
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Right: Live Leaderboard */}
+        <section className="card">
+          <div className="card-head">
+            <h2 className="card-title">
+              <Trophy size={17} color="#f59e0b" />
+              Leaderboard Room
+            </h2>
+            <div className="seg" role="group" aria-label="Rentang waktu leaderboard">
+              <button type="button" aria-pressed={range === 'today'} onClick={() => setRange('today')}>
+                Hari
+              </button>
+              <button type="button" aria-pressed={range === 'week'} onClick={() => setRange('week')}>
+                Minggu
+              </button>
+              <button type="button" aria-pressed={range === 'total'} onClick={() => setRange('total')}>
+                Total
+              </button>
+            </div>
+          </div>
+
+          <div className="lb-list">
+            {sortedMembers.map((m, idx) => {
+              const isMe = m.id === profile.memberId;
+              const fresh = isMe || isHeartbeatFresh(m.last_heartbeat_at);
+              const playing = fresh && m.is_playing && m.is_online;
+              const score = Number(
+                range === 'today' ? m.minutes_today : range === 'week' ? m.minutes_week : m.minutes_total
+              ) || 0;
+              const pct = Math.max(4, Math.min(100, (score / maxScore) * 100));
+
+              return (
+                <div key={m.id} className={`lb-row ${isMe ? 'me' : ''}`}>
+                  <div className="lb-top">
+                    <div className={`lb-rank ${idx === 0 ? 'r1' : ''} num`}>#{idx + 1}</div>
+                    <div className="lb-info">
+                      <div className="lb-name">
+                        <span>{m.display_name}</span>
+                        {isMe && <span className="small-pill brand">Kamu</span>}
+                        <span className={`status-pill ${playing ? 'playing' : !fresh || !m.is_online ? 'offline' : 'paused'}`} style={{ padding: '1px 7px', fontSize: 10.5 }}>
+                          <span className={`dot ${playing ? 'pulse' : ''}`} />
+                          {playing ? 'Live' : !fresh ? 'Stale' : !m.is_online ? 'Offline' : 'Idle'}
+                        </span>
+                      </div>
+                      <div className="lb-track">
+                        {playing && m.track_title
+                          ? `${m.track_title}${m.track_artist ? ` — ${m.track_artist}` : ''}`
+                          : `Terakhir aktif: ${fmtRelative(m.last_heartbeat_at)} · ${m.battery_pct ?? '—'}% · ${Number(m.battery_temp_c || 0).toFixed(0)}°C`}
+                      </div>
+                    </div>
+                    <div className="lb-score num">
+                      <strong>{fmtMinutes(score)}</strong>
+                      <span>🔥 {m.streak_days || 1}h</span>
+                    </div>
+                  </div>
+                  <div className="bar-track">
+                    <div className={`bar-fill ${isMe ? '' : 'other'}`} style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+            {sortedMembers.length === 0 && (
+              <p className="hint">Bagikan kode room <strong>{profile.roomCode}</strong> ke temanmu untuk mulai adu menit!</p>
+            )}
+          </div>
+        </section>
+      </main>
+
+      {/* Activity Feed */}
+      <section className="card">
+        <div className="card-head">
+          <h2 className="card-title">Riwayat Lagu Terakhir di Room</h2>
+          <span className="hint num">{logs.length} rekaman terbaru</span>
+        </div>
+        <div className="log-list">
+          {logs.map((l) => (
+            <div key={l.id} className="log-row">
+              <div className="log-left">
+                <strong>{l.track_title}</strong>
+                <span>{l.member_name} · {l.track_artist || 'Spotify'}</span>
+              </div>
+              <div className="log-right num">
+                <div>{Math.max(1, Math.round((l.seconds_listened || 0) / 60))} mnt</div>
+                <div>{fmtRelative(l.played_at_ms)}</div>
+              </div>
+            </div>
+          ))}
+          {logs.length === 0 && (
+            <p className="hint">Belum ada riwayat lagu tercatat. Mulai putar Spotify untuk mengisi log otomatis.</p>
+          )}
+        </div>
+      </section>
+
+      <OledSaver
+        open={oledOpen}
+        onClose={() => setOledOpen(false)}
+        minutesToday={profile.minutesToday}
+        trackTitle={live.trackTitle}
+        trackArtist={live.trackArtist}
+        isPlaying={live.isPlaying}
+        isOnline={live.isOnline}
+        batteryPct={live.batteryPct}
+        batteryTempC={live.batteryTempC}
+        isCharging={live.isCharging}
+        dimOpacity={alerts.oledDimOpacity}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        alerts={alerts}
+        onSaveAlerts={handleSaveAlerts}
+        displayName={profile.displayName}
+        onLeaveRoom={handleLeaveRoom}
+        onToast={showToast}
+      />
+
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}
+export default App;

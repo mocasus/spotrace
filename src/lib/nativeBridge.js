@@ -1,0 +1,79 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+const SpotMonitor = registerPlugin('SpotMonitor');
+
+export function isNativeAndroid() {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export async function getSpotStatus() {
+  if (!isNativeAndroid()) return null;
+  return SpotMonitor.getStatus();
+}
+
+export async function startSpotMonitorService() {
+  if (!isNativeAndroid()) return false;
+  await SpotMonitor.startService();
+  return true;
+}
+
+export async function stopSpotMonitorService() {
+  if (!isNativeAndroid()) return false;
+  await SpotMonitor.stopService();
+  return true;
+}
+
+export async function configureSpotAlerts(config) {
+  if (!isNativeAndroid()) return false;
+  await SpotMonitor.configureAlerts(config);
+  return true;
+}
+
+export async function testTelegramAlert({ botToken, chatId, displayName }) {
+  if (isNativeAndroid()) {
+    return SpotMonitor.testTelegram({ botToken, chatId, displayName });
+  }
+  const text = `✅ Tes alert SpotRace berhasil untuk *${displayName || 'User'}*! Notif akan masuk kalau Spotify berhenti / HP offline / suhu baterai tinggi.`;
+  const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text,
+      parse_mode: 'Markdown'
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(data.description || 'Gagal mengirim pesan Telegram. Cek Bot Token & Chat ID.');
+  }
+  return { ok: true };
+}
+
+export async function openNotificationAccess() {
+  if (!isNativeAndroid()) return;
+  await SpotMonitor.openNotificationAccessSettings();
+}
+
+export async function requestBatteryOptimizationExemption() {
+  if (!isNativeAndroid()) return;
+  await SpotMonitor.requestIgnoreBatteryOptimizations();
+}
+
+export async function setKeepScreenOn(enabled) {
+  if (!isNativeAndroid()) return;
+  await SpotMonitor.setKeepScreenOn({ enabled: !!enabled });
+}
+
+export function subscribeSpotStatus(callback) {
+  if (!isNativeAndroid()) return () => {};
+  let handle = null;
+  SpotMonitor.addListener('spotStatusChanged', (data) => callback(data))
+    .then((h) => {
+      handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    handle?.remove?.();
+  };
+}

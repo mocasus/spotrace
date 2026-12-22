@@ -1,0 +1,86 @@
+package id.spotrace.companion;
+
+import android.app.Notification;
+import android.content.ComponentName;
+import android.content.Context;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+
+import java.util.List;
+
+public class SpotMediaListenerService extends NotificationListenerService {
+    private static final String SPOTIFY_PKG = "com.spotify.music";
+
+    @Override
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        refreshFromSessions();
+    }
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null || !SPOTIFY_PKG.equals(sbn.getPackageName())) return;
+        if (!refreshFromSessions()) {
+            // Fallback: read basic metadata from Spotify notification extras
+            Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
+            if (extras != null) {
+                CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
+                CharSequence text = extras.getCharSequence(Notification.EXTRA_TEXT);
+                if (title != null) SpotStateHolder.trackTitle = title.toString();
+                if (text != null) SpotStateHolder.trackArtist = text.toString();
+                SpotStateHolder.notifyListeners(this);
+            }
+        }
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn == null || !SPOTIFY_PKG.equals(sbn.getPackageName())) return;
+        refreshFromSessions();
+    }
+
+    public boolean refreshFromSessions() {
+        try {
+            MediaSessionManager mgr = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (mgr == null) return false;
+            ComponentName cn = new ComponentName(this, SpotMediaListenerService.class);
+            List<MediaController> controllers = mgr.getActiveSessions(cn);
+            boolean foundSpotify = false;
+
+            for (MediaController mc : controllers) {
+                if (!SPOTIFY_PKG.equals(mc.getPackageName())) continue;
+                foundSpotify = true;
+                PlaybackState ps = mc.getPlaybackState();
+                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+                SpotStateHolder.isPlaying = playing;
+                if (playing) SpotStateHolder.lastPlayingAtMs = System.currentTimeMillis();
+
+                MediaMetadata meta = mc.getMetadata();
+                if (meta != null) {
+                    String title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
+                    String artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    String album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM);
+                    SpotStateHolder.trackTitle = title != null ? title : "";
+                    SpotStateHolder.trackArtist = artist != null ? artist : "";
+                    SpotStateHolder.trackAlbum = album != null ? album : "";
+                }
+                break;
+            }
+
+            if (!foundSpotify) {
+                SpotStateHolder.isPlaying = false;
+            }
+            SpotStateHolder.notifyListeners(this);
+            return foundSpotify;
+        } catch (SecurityException ignored) {
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+}
