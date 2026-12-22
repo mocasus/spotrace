@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Bell, LogOut, Send, ShieldCheck, X } from 'lucide-react';
+import { Bell, CheckCircle2, Download, LogOut, RefreshCw, Send, ShieldCheck, X } from 'lucide-react';
+import { checkForApkUpdate, getInstalledVersion, openApkDownload, RELEASE_APK_URL } from '../lib/appUpdate';
+import { APP_VERSION } from '../lib/appVersion';
 import {
   isNativeAndroid,
   openNotificationAccess,
@@ -7,18 +9,52 @@ import {
   testTelegramAlert
 } from '../lib/nativeBridge';
 
-export function SettingsModal({ open, onClose, alerts, onSaveAlerts, displayName, onLeaveRoom, onToast }) {
+export function SettingsModal({
+  open,
+  onClose,
+  alerts,
+  onSaveAlerts,
+  displayName,
+  updateProgress = null,
+  onInstallUpdate,
+  onLeaveRoom,
+  onToast
+}) {
   const [form, setForm] = useState(alerts);
   const [testing, setTesting] = useState(false);
   const [err, setErr] = useState('');
+  const [installedVer, setInstalledVer] = useState(APP_VERSION);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateErr, setUpdateErr] = useState('');
   const nativeApp = isNativeAndroid();
 
   useEffect(() => {
     if (open) {
       setForm(alerts);
       setErr('');
+      setUpdateErr('');
+      getInstalledVersion().then((v) => setInstalledVer(v.versionName)).catch(() => {});
     }
   }, [open, alerts]);
+
+  const handleCheckUpdate = async () => {
+    setUpdateChecking(true);
+    setUpdateErr('');
+    try {
+      const info = await checkForApkUpdate();
+      setUpdateInfo(info);
+      onToast?.(
+        info.hasUpdate
+          ? `Tersedia APK baru v${info.remoteVersion}!`
+          : `Sudah versi terbaru (v${info.installedVersion})`
+      );
+    } catch (e) {
+      setUpdateErr(e?.message || 'Gagal memeriksa update APK.');
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -66,6 +102,72 @@ export function SettingsModal({ open, onClose, alerts, onSaveAlerts, displayName
         </div>
 
         <div className="modal-body">
+          <div className="update-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Download size={15} color="#1db954" /> Versi &amp; Update APK
+              </strong>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="small-pill brand mono">v{installedVer}</span>
+                {updateInfo?.hasUpdate && (
+                  <span className="status-pill playing" style={{ padding: '2px 8px', fontSize: 10.5 }}>
+                    Baru: v{updateInfo.remoteVersion}
+                  </span>
+                )}
+                {updateInfo && !updateInfo.hasUpdate && (
+                  <span className="small-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <CheckCircle2 size={11} color="#1db954" /> Terbaru
+                  </span>
+                )}
+              </div>
+            </div>
+            {updateProgress?.phase === 'downloading' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#5ee98c', fontWeight: 700 }}>
+                  <span>Mengunduh APK langsung...</span>
+                  <span className="num">{updateProgress.percent >= 0 ? `${updateProgress.percent}%` : '...'}</span>
+                </div>
+                <div className="bar-track" style={{ height: 6 }}>
+                  <div className="bar-fill" style={{ width: `${Math.max(4, updateProgress.percent || 0)}%` }} />
+                </div>
+              </div>
+            )}
+            {updateErr && <p className="error-text">{updateErr}</p>}
+            <p className="hint">
+              Update langsung menimpa versi lama (data room &amp; pengaturan Telegram tetap aman).
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={updateChecking || updateProgress?.phase === 'downloading'}
+                onClick={handleCheckUpdate}
+              >
+                <RefreshCw size={14} className={updateChecking ? 'spin' : ''} />
+                {updateChecking ? 'Memeriksa...' : 'Cek Update APK'}
+              </button>
+              <button
+                type="button"
+                className={updateInfo?.hasUpdate ? 'btn-primary' : 'btn-secondary'}
+                disabled={updateProgress?.phase === 'downloading'}
+                onClick={() => {
+                  const target = updateInfo?.downloadUrl || RELEASE_APK_URL;
+                  if (nativeApp && onInstallUpdate) onInstallUpdate(target);
+                  else openApkDownload(target).catch(() => {});
+                }}
+              >
+                <Download size={14} />
+                {updateProgress?.phase === 'downloading'
+                  ? `Unduh ${updateProgress.percent >= 0 ? `${updateProgress.percent}%` : '...'}`
+                  : updateInfo?.hasUpdate
+                    ? `Update ke v${updateInfo.remoteVersion}`
+                    : nativeApp
+                      ? 'Pasang Ulang APK'
+                      : 'Unduh APK Terbaru'}
+              </button>
+            </div>
+          </div>
+
           {nativeApp && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>

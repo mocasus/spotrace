@@ -16,6 +16,7 @@ perms = [
     'android.permission.WAKE_LOCK',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
 ]
 
 perm_block = []
@@ -50,4 +51,23 @@ if "SpotMonitorService" not in text:
     text = text.replace(anchor, services + "    " + anchor)
 
 manifest_path.write_text(text, encoding="utf-8")
-print("Patched AndroidManifest.xml cleanly.")
+
+# Ensure FileProvider cache-path includes cacheDir/updates for OTA APK install
+fp_path = pathlib.Path("android/app/src/main/res/xml/file_paths.xml")
+if fp_path.exists():
+    fp_text = fp_path.read_text(encoding="utf-8")
+    if 'cache-path' not in fp_text:
+        fp_text = fp_text.replace("</paths>", '    <cache-path name="my_cache_images" path="." />\n</paths>')
+        fp_path.write_text(fp_text, encoding="utf-8")
+else:
+    fp_path.parent.mkdir(parents=True, exist_ok=True)
+    fp_path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <external-path name="my_images" path="." />\n'
+        '    <cache-path name="my_cache_images" path="." />\n'
+        '</paths>\n',
+        encoding="utf-8",
+    )
+
+print("Patched AndroidManifest.xml and file_paths.xml cleanly.")

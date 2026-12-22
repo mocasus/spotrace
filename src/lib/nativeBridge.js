@@ -65,6 +65,36 @@ export async function setKeepScreenOn(enabled) {
   await SpotMonitor.setKeepScreenOn({ enabled: !!enabled });
 }
 
+export async function getNativeAppInfo() {
+  if (!isNativeAndroid()) return null;
+  return SpotMonitor.getAppInfo();
+}
+
+export async function openExternalUrl(url) {
+  if (!isNativeAndroid()) return;
+  await SpotMonitor.openUrl({ url });
+}
+
+export async function downloadAndInstallNativeApk(url) {
+  if (!isNativeAndroid()) {
+    throw new Error('Auto-install APK hanya tersedia di aplikasi Android.');
+  }
+  return SpotMonitor.downloadAndInstallApk({ url });
+}
+
+export function subscribeApkDownloadProgress(callback) {
+  if (!isNativeAndroid()) return () => {};
+  let handle = null;
+  SpotMonitor.addListener('apkDownloadProgress', (data) => callback(data))
+    .then((h) => {
+      handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    handle?.remove?.();
+  };
+}
+
 export function subscribeSpotStatus(callback) {
   if (!isNativeAndroid()) return () => {};
   let handle = null;

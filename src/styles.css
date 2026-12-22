@@ -241,6 +241,30 @@ button:disabled {
   color: #bae6fd;
 }
 
+.notice-bar.update-banner {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--ink);
+}
+
+.update-card {
+  padding: 12px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
 /* Grid layout */
 .dashboard-grid {
   display: grid;

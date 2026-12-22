@@ -5,6 +5,7 @@ import {
   BatteryMedium,
   Copy,
   Disc3,
+  Download,
   Flame,
   Headphones,
   Moon,
@@ -15,11 +16,19 @@ import {
   Thermometer,
   Trophy,
   Wifi,
-  WifiOff
+  WifiOff,
+  X
 } from 'lucide-react';
 import { Lobby } from './components/Lobby';
 import { OledSaver } from './components/OledSaver';
 import { SettingsModal } from './components/SettingsModal';
+import {
+  checkForApkUpdate,
+  downloadAndInstallNativeApk,
+  openApkDownload,
+  RELEASE_APK_URL,
+  subscribeApkDownloadProgress
+} from './lib/appUpdate';
 import {
   dayKey,
   fmtMinutes,
@@ -75,6 +84,9 @@ export function App() {
   const [oledOpen, setOledOpen] = useState(false);
   const [simPlaying, setSimPlaying] = useState(false);
   const [toast, setToast] = useState('');
+  const [apkUpdate, setApkUpdate] = useState(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(null);
 
   const profileRef = useRef(profile);
   const liveRef = useRef(live);
@@ -143,7 +155,7 @@ export function App() {
     }
   }, [buildLocalMemberRow]);
 
-  // Subscribe to Native Android SpotMonitor events
+  // Subscribe to Native Android SpotMonitor events & silent OTA update check
   useEffect(() => {
     if (!nativeApp) return undefined;
     const unsub = subscribeSpotStatus((data) => {
@@ -153,13 +165,58 @@ export function App() {
         ...data
       }));
     });
+    const unsubDl = subscribeApkDownloadProgress((p) => {
+      if (p?.phase === 'error') setUpdateProgress(null);
+      else setUpdateProgress(p);
+    });
     getSpotStatus()
       .then((data) => {
         if (data) setLive((prev) => ({ ...prev, ...data }));
       })
       .catch(() => {});
-    return unsub;
+
+    let active = true;
+    const timer = setTimeout(() => {
+      checkForApkUpdate()
+        .then((info) => {
+          if (active && info?.hasUpdate) setApkUpdate(info);
+        })
+        .catch(() => {});
+    }, 2800);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      unsub?.();
+      unsubDl?.();
+    };
   }, [nativeApp]);
+
+  const handleInAppUpdate = useCallback(
+    async (downloadUrl) => {
+      const targetUrl = downloadUrl || RELEASE_APK_URL;
+      if (!nativeApp) {
+        openApkDownload(targetUrl).catch(() => {});
+        return;
+      }
+      if (updateProgress?.phase === 'downloading') return;
+      setUpdateProgress({ phase: 'downloading', percent: 0, downloadedBytes: 0, totalBytes: 0 });
+      try {
+        const res = await downloadAndInstallNativeApk(targetUrl);
+        if (res?.needsPermission) {
+          setUpdateProgress(null);
+          showToast(res.message || 'Aktifkan izin instal aplikasi dari sumber ini, lalu coba lagi.');
+          return;
+        }
+        setUpdateProgress(null);
+        showToast('APK selesai diunduh — ketuk Update di pemasang Android.');
+      } catch (err) {
+        setUpdateProgress(null);
+        showToast(err?.message || 'Gagal mengunduh update APK.');
+      }
+    },
+    [nativeApp, updateProgress?.phase, showToast]
+  );
 
   // When entering room on native Android, sync alert config & auto-start Foreground Service
   useEffect(() => {
@@ -367,6 +424,48 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {apkUpdate?.hasUpdate && !updateBannerDismissed && (
+        <div className="notice-bar update-banner" role="status">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 200 }}>
+            <Download size={16} color="#1db954" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minWidth: 0 }}>
+              <span>
+                {updateProgress?.phase === 'downloading'
+                  ? `Mengunduh v${apkUpdate.remoteVersion}... ${updateProgress.percent >= 0 ? `${updateProgress.percent}%` : ''}`
+                  : updateProgress?.phase === 'installing'
+                    ? 'Membuka pemasang Android...'
+                    : <>Update APK <strong>v{apkUpdate.remoteVersion}</strong> siap dipasang!</>}
+              </span>
+              {updateProgress?.phase === 'downloading' && (
+                <div className="bar-track" style={{ height: 5 }}>
+                  <div className="bar-fill" style={{ width: `${Math.max(4, updateProgress.percent || 0)}%` }} />
+                </div>
+              )}
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ height: 32, padding: '0 12px', fontSize: 12 }}
+              disabled={updateProgress?.phase === 'downloading'}
+              onClick={() => handleInAppUpdate(apkUpdate.downloadUrl)}
+            >
+              {updateProgress?.phase === 'downloading' ? 'Unduh...' : 'Update'}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 30, height: 30 }}
+              aria-label="Tutup pemberitahuan update"
+              onClick={() => setUpdateBannerDismissed(true)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!isSupabaseConfigured && (
         <div className="notice-bar info">
@@ -581,6 +680,8 @@ export function App() {
         alerts={alerts}
         onSaveAlerts={handleSaveAlerts}
         displayName={profile.displayName}
+        updateProgress={updateProgress}
+        onInstallUpdate={handleInAppUpdate}
         onLeaveRoom={handleLeaveRoom}
         onToast={showToast}
       />
