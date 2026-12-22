@@ -339,7 +339,7 @@ public class SpotMonitorPlugin extends Plugin {
 
     @PluginMethod
     public void testTelegram(PluginCall call) {
-        String botToken = call.getString("botToken", "").trim();
+        String botToken = SpotMonitorService.cleanBotToken(call.getString("botToken", ""));
         String chatId = call.getString("chatId", "").trim();
         String displayName = call.getString("displayName", "SpotRace");
         if (botToken.isEmpty() || chatId.isEmpty()) {
@@ -348,17 +348,40 @@ public class SpotMonitorPlugin extends Plugin {
         }
         executor.execute(() -> {
             try {
+                String username = SpotMonitorService.verifyTelegramBotMe(botToken);
+                SpotMonitorService.deleteTelegramWebhookSync(botToken);
                 SpotMonitorService.sendTelegramSync(
                     botToken,
                     chatId,
-                    "✅ Tes alert SpotRace berhasil untuk " + displayName + "!\nBot remote control aktif — ketik /help atau tekan tombol di bawah untuk mengontrol HP dari Telegram.",
+                    "✅ Tes alert SpotRace berhasil untuk " + displayName + "!\nBot @" + username
+                        + " siap — ketik /help atau tekan tombol di bawah untuk mengontrol HP dari Telegram.",
                     true
                 );
+                // Persist immediately so remote control starts right away even before pressing Save
+                SharedPreferences prefs = getContext().getSharedPreferences(SpotMonitorService.PREFS_NAME, Context.MODE_PRIVATE);
+                prefs.edit()
+                    .putBoolean("enabled", true)
+                    .putBoolean("remoteControlEnabled", true)
+                    .putString("botToken", botToken)
+                    .putString("chatId", chatId)
+                    .putString("displayName", displayName)
+                    .apply();
+
+                SpotStateHolder.tgBotUsername = username;
+                SpotStateHolder.tgStatus = "polling";
+                SpotStateHolder.tgLastError = "";
+                SpotStateHolder.notifyListeners(getContext());
+
                 JSObject res = new JSObject();
                 res.put("ok", true);
+                res.put("botUsername", username);
                 call.resolve(res);
             } catch (Exception e) {
-                call.reject(e.getMessage() != null ? e.getMessage() : "Gagal mengirim Telegram.");
+                SpotStateHolder.tgStatus = "error";
+                String msg = e.getMessage() != null ? e.getMessage() : "Gagal mengirim Telegram.";
+                SpotStateHolder.tgLastError = msg;
+                SpotStateHolder.notifyListeners(getContext());
+                call.reject(msg);
             }
         });
     }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Download, HelpCircle, LogOut, RefreshCw, Send, ShieldCheck, Target, X } from 'lucide-react';
+import { Bell, CheckCircle2, Copy, Download, HelpCircle, LogOut, Music2, RefreshCw, Send, ShieldCheck, Target, X } from 'lucide-react';
 import { checkForApkUpdate, getInstalledVersion, openApkDownload, RELEASE_APK_URL } from '../lib/appUpdate';
 import { APP_VERSION } from '../lib/appVersion';
 import {
@@ -10,6 +10,13 @@ import {
   requestBatteryOptimizationExemption,
   testTelegramAlert
 } from '../lib/nativeBridge';
+import {
+  disconnectSpotify,
+  getEnvSpotifyClientId,
+  getSpotifyRedirectUri,
+  loadSpotifyAuth,
+  startSpotifyLogin
+} from '../lib/spotifyAuth';
 
 export function SettingsModal({
   open,
@@ -17,6 +24,11 @@ export function SettingsModal({
   alerts,
   onSaveAlerts,
   displayName,
+  tgStatus = 'idle',
+  tgBotUsername = '',
+  tgLastError = '',
+  spotifyConnected = false,
+  onSpotifyDisconnected,
   updateProgress = null,
   onInstallUpdate,
   onOpenTutorial,
@@ -26,16 +38,21 @@ export function SettingsModal({
   const [form, setForm] = useState(alerts);
   const [testing, setTesting] = useState(false);
   const [err, setErr] = useState('');
+  const [tgSuccessMsg, setTgSuccessMsg] = useState('');
+  const [spClientId, setSpClientId] = useState(() => loadSpotifyAuth()?.clientId || getEnvSpotifyClientId());
+  const [spBusy, setSpBusy] = useState(false);
   const [installedVer, setInstalledVer] = useState(APP_VERSION);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateErr, setUpdateErr] = useState('');
   const nativeApp = isNativeAndroid();
+  const redirectUri = typeof window !== 'undefined' ? getSpotifyRedirectUri() : '';
 
   useEffect(() => {
     if (open) {
       setForm(alerts);
       setErr('');
+      setTgSuccessMsg('');
       setUpdateErr('');
       getInstalledVersion().then((v) => setInstalledVer(v.versionName)).catch(() => {});
     }
@@ -76,23 +93,56 @@ export function SettingsModal({
   };
 
   const handleTest = async () => {
-    if (!form.botToken.trim() || !form.chatId.trim()) {
+    const token = form.botToken.trim();
+    const cid = form.chatId.trim();
+    if (!token || !cid) {
       setErr('Isi Bot Token dan Chat ID Telegram terlebih dahulu.');
       return;
     }
     setErr('');
+    setTgSuccessMsg('');
     setTesting(true);
     try {
-      await testTelegramAlert({
-        botToken: form.botToken.trim(),
-        chatId: form.chatId.trim(),
+      const res = await testTelegramAlert({
+        botToken: token,
+        chatId: cid,
         displayName
       });
-      onToast?.('Pesan tes berhasil dikirim ke Telegram!');
+      const uname = res?.botUsername ? `@${res.botUsername}` : 'Bot';
+      setTgSuccessMsg(`${uname} aktif & pesan tes terkirim!`);
+      // Save immediately so user never forgets to click Simpan!
+      onSaveAlerts({
+        ...form,
+        enabled: true,
+        remoteControlEnabled: true,
+        botToken: token,
+        chatId: cid
+      });
+      onToast?.(`Tes berhasil! ${uname} aktif.`);
     } catch (e) {
       setErr(e?.message || 'Gagal kirim pesan tes ke Telegram.');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleSpotifyConnect = async () => {
+    setErr('');
+    setSpBusy(true);
+    try {
+      await startSpotifyLogin(spClientId);
+    } catch (e) {
+      setErr(e?.message || 'Gagal memulai login Spotify.');
+      setSpBusy(false);
+    }
+  };
+
+  const handleCopyRedirect = async () => {
+    try {
+      await navigator.clipboard.writeText(redirectUri);
+      onToast?.('Redirect URI disalin!');
+    } catch {
+      onToast?.(redirectUri);
     }
   };
 
@@ -267,10 +317,76 @@ export function SettingsModal({
             </div>
           </div>
 
+          <div className="update-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Music2 size={15} color="#1db954" /> Auto-Detect Spotify (OAuth Web)
+              </strong>
+              <span className={`status-pill ${spotifyConnected ? 'playing' : 'paused'}`} style={{ padding: '2px 8px', fontSize: 10.5 }}>
+                {spotifyConnected ? 'Terhubung' : 'Belum terhubung'}
+              </span>
+            </div>
+            <p className="hint">
+              Hubungkan akun Spotify langsung (read-only <em>currently-playing</em>, PKCE tanpa backend) agar <strong>Web otomatis mendeteksi lagu &amp; cover art</strong> dari HP/laptop mana pun!
+            </p>
+            {!spotifyConnected ? (
+              <>
+                <div className="field">
+                  <label htmlFor="spClientId">Spotify Client ID (gratis di developer.spotify.com)</label>
+                  <input
+                    id="spClientId"
+                    className="input mono"
+                    placeholder="Contoh: 8a1b2c3d4e5f..."
+                    value={spClientId}
+                    onChange={(e) => setSpClientId(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="hint" style={{ flex: 1, minWidth: 160 }}>
+                    Redirect URI: <code className="mono">{redirectUri}</code>
+                  </span>
+                  <button type="button" className="btn-secondary" style={{ height: 30, fontSize: 11.5 }} onClick={handleCopyRedirect}>
+                    <Copy size={12} /> Salin
+                  </button>
+                </div>
+                <button type="button" className="btn-primary" disabled={spBusy} onClick={handleSpotifyConnect}>
+                  <Music2 size={14} /> {spBusy ? 'Membuka Spotify...' : 'Hubungkan Akun Spotify'}
+                </button>
+              </>
+            ) : (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-danger"
+                  onClick={() => {
+                    disconnectSpotify();
+                    onSpotifyDisconnected?.();
+                    onToast?.('Koneksi Spotify diputus.');
+                  }}
+                >
+                  Putuskan Spotify
+                </button>
+              </div>
+            )}
+          </div>
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Bell size={15} color="#1db954" /> Alert Telegram Otomatis
-            </strong>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Bell size={15} color="#1db954" /> Alert &amp; Bot Telegram
+              </strong>
+              {(tgBotUsername || tgStatus === 'polling' || tgStatus === 'error') && (
+                <span className={`status-pill ${tgStatus === 'error' ? 'offline' : 'playing'}`} style={{ padding: '2px 8px', fontSize: 10.5 }}>
+                  {tgStatus === 'error' ? 'Error' : `${tgBotUsername ? `@${tgBotUsername} · ` : ''}Aktif`}
+                </span>
+              )}
+            </div>
+            {tgLastError && tgStatus === 'error' && <p className="error-text">Status Bot: {tgLastError}</p>}
+            {tgSuccessMsg && (
+              <p className="hint" style={{ color: '#5ee98c', fontWeight: 700 }}>
+                ✅ {tgSuccessMsg}
+              </p>
+            )}
             <label className="check-row">
               <input
                 type="checkbox"
@@ -357,6 +473,7 @@ export function SettingsModal({
             </label>
             <p className="hint">
               Perintah Bot Telegram: <code>/status</code>, <code>/play</code>, <code>/pause</code>, <code>/next</code>, <code>/prev</code>, <code>/spotify</code>, <code>/oled</code>, <code>/autoresume on|off</code>, <code>/help</code>.
+              {!nativeApp && ' (Remote control 2-arah aktif saat Companion APK berjalan di HP Android.)'}
             </p>
             {err && <p className="error-text">{err}</p>}
             <div>

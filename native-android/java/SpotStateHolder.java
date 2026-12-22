@@ -34,6 +34,9 @@ public final class SpotStateHolder {
     public static volatile int autoResumeCount = 0;
     public static volatile long lastAutoResumeAtMs = 0L;
     public static volatile boolean pendingOledLaunch = false;
+    public static volatile String tgStatus = "idle"; // idle | polling | error
+    public static volatile String tgBotUsername = "";
+    public static volatile String tgLastError = "";
 
     private SpotStateHolder() {}
 
@@ -165,6 +168,9 @@ public final class SpotStateHolder {
         obj.put("autoResumeCount", autoResumeCount);
         obj.put("lastAutoResumeAtMs", lastAutoResumeAtMs);
         obj.put("pendingOledLaunch", pendingOledLaunch);
+        obj.put("tgStatus", tgStatus != null ? tgStatus : "idle");
+        obj.put("tgBotUsername", tgBotUsername != null ? tgBotUsername : "");
+        obj.put("tgLastError", tgLastError != null ? tgLastError : "");
         return obj;
     }
 

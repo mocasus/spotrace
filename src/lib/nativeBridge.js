@@ -35,6 +35,35 @@ function cleanBotToken(raw) {
   return s;
 }
 
+export async function clearTelegramWebhook(botToken) {
+  const token = cleanBotToken(botToken);
+  if (!token || !token.includes(':')) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
+      method: 'POST'
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function getTelegramBotMe(botToken) {
+  const token = cleanBotToken(botToken);
+  if (!token || !token.includes(':')) {
+    throw new Error('Format Bot Token salah (contoh: 123456789:ABCdef...).');
+  }
+  const res = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    const desc = data.description || `HTTP ${res.status}`;
+    if (res.status === 401 || /unauthorized/i.test(desc)) {
+      throw new Error('Bot Token salah / dicabut (Unauthorized). Cek ulang dari @BotFather.');
+    }
+    throw new Error(desc);
+  }
+  return data.result;
+}
+
 export async function sendTelegramMessage({ botToken, chatId, text, withKeyboard = false }) {
   const token = cleanBotToken(botToken);
   const cid = String(chatId || '').trim();
@@ -52,7 +81,6 @@ export async function sendTelegramMessage({ botToken, chatId, text, withKeyboard
       resize_keyboard: true
     };
   }
-  // CRITICAL: Do NOT encodeURIComponent(token) because ':' must remain literal!
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -60,7 +88,14 @@ export async function sendTelegramMessage({ botToken, chatId, text, withKeyboard
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
-    throw new Error(data.description || `Gagal mengirim pesan Telegram (HTTP ${res.status}).`);
+    const desc = data.description || `HTTP ${res.status}`;
+    if (/chat not found/i.test(desc)) {
+      throw new Error('Chat tidak ditemukan: buka bot kamu di Telegram & tekan /start dulu, lalu cek Chat ID!');
+    }
+    if (/bot was blocked/i.test(desc)) {
+      throw new Error('Bot diblokir di Telegram kamu — buka bot & tekan Unblock / Restart.');
+    }
+    throw new Error(desc);
   }
   return { ok: true };
 }
@@ -69,8 +104,11 @@ export async function testTelegramAlert({ botToken, chatId, displayName }) {
   if (isNativeAndroid()) {
     return SpotMonitor.testTelegram({ botToken, chatId, displayName });
   }
-  const text = `✅ Tes alert SpotRace berhasil untuk ${displayName || 'User'}!\nBot remote control aktif — ketik /help atau tekan tombol di bawah untuk mengontrol HP dari Telegram.`;
-  return sendTelegramMessage({ botToken, chatId, text, withKeyboard: true });
+  const me = await getTelegramBotMe(botToken);
+  await clearTelegramWebhook(botToken);
+  const text = `✅ Tes alert SpotRace berhasil untuk ${displayName || 'User'}!\nBot @${me.username} siap.\n\nCatatan: Remote Control 2-arah (/play, /status, /oled) aktif saat Companion APK berjalan di HP Android.`;
+  await sendTelegramMessage({ botToken, chatId, text, withKeyboard: true });
+  return { ok: true, botUsername: me.username };
 }
 
 export async function consumeOledLaunch() {

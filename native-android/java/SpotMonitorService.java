@@ -367,6 +367,7 @@ public class SpotMonitorService extends Service {
                     String chatId = prefs.getString("chatId", "").trim();
 
                     if (!remoteEnabled || botToken.isEmpty() || chatId.isEmpty() || !isDeviceOnline()) {
+                        SpotStateHolder.tgStatus = "idle";
                         Thread.sleep(6000L);
                         continue;
                     }
@@ -382,10 +383,25 @@ public class SpotMonitorService extends Service {
                     String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
                     conn.disconnect();
 
-                    if (code < 200 || code >= 300 || body.isEmpty()) {
-                        Thread.sleep(5000L);
+                    // Auto-clear conflicting webhook on HTTP 409 so long-polling works cleanly!
+                    if (code == 409) {
+                        SpotStateHolder.tgLastError = "Webhook lama terdeteksi — membersihkan otomatis...";
+                        SpotStateHolder.notifyListeners(this);
+                        deleteTelegramWebhookSync(botToken);
+                        Thread.sleep(2000L);
                         continue;
                     }
+
+                    if (code < 200 || code >= 300 || body.isEmpty()) {
+                        SpotStateHolder.tgStatus = "error";
+                        SpotStateHolder.tgLastError = parseTelegramError(body, code);
+                        SpotStateHolder.notifyListeners(this);
+                        Thread.sleep(6000L);
+                        continue;
+                    }
+
+                    SpotStateHolder.tgStatus = "polling";
+                    SpotStateHolder.tgLastError = "";
 
                     JSONObject root = new JSONObject(body);
                     if (!root.optBoolean("ok", false)) {
@@ -422,7 +438,9 @@ public class SpotMonitorService extends Service {
                     }
                 } catch (InterruptedException e) {
                     break;
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    SpotStateHolder.tgStatus = "error";
+                    SpotStateHolder.tgLastError = e.getMessage() != null ? e.getMessage() : "Koneksi Telegram terputus";
                     try {
                         Thread.sleep(5000L);
                     } catch (InterruptedException ie) {
@@ -526,6 +544,61 @@ public class SpotMonitorService extends Service {
         return s;
     }
 
+    private static String parseTelegramError(String resp, int code) {
+        String desc = "Telegram HTTP " + code;
+        try {
+            JSONObject errJson = new JSONObject(resp);
+            if (errJson.has("description")) desc = errJson.getString("description");
+        } catch (Exception ignored) {
+        }
+        if (code == 401 || desc.toLowerCase(Locale.US).contains("unauthorized")) {
+            return "Bot Token salah / dicabut (Unauthorized). Cek ulang dari @BotFather.";
+        }
+        if (desc.toLowerCase(Locale.US).contains("chat not found")) {
+            return "Chat tidak ditemukan: buka bot di Telegram & tekan /start dulu, lalu cek Chat ID.";
+        }
+        if (desc.toLowerCase(Locale.US).contains("bot was blocked")) {
+            return "Bot diblokir di Telegram — buka bot lalu Unblock / Restart.";
+        }
+        return desc;
+    }
+
+    public static void deleteTelegramWebhookSync(String rawToken) {
+        String botToken = cleanBotToken(rawToken);
+        if (botToken.isEmpty() || !botToken.contains(":")) return;
+        try {
+            String urlStr = "https://api.telegram.org/bot" + botToken + "/deleteWebhook?drop_pending_updates=false";
+            HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.getResponseCode();
+            conn.disconnect();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static String verifyTelegramBotMe(String rawToken) throws Exception {
+        String botToken = cleanBotToken(rawToken);
+        if (botToken.isEmpty() || !botToken.contains(":")) {
+            throw new Exception("Format Bot Token salah (contoh: 123456789:ABCdef...).");
+        }
+        String urlStr = "https://api.telegram.org/bot" + botToken + "/getMe";
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(10000);
+        int code = conn.getResponseCode();
+        String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+        conn.disconnect();
+        if (code < 200 || code >= 300) {
+            throw new Exception(parseTelegramError(resp, code));
+        }
+        JSONObject json = new JSONObject(resp);
+        JSONObject res = json.optJSONObject("result");
+        return res != null ? res.optString("username", "") : "";
+    }
+
     private void sendTelegramAsync(String botToken, String chatId, String message, boolean withKeyboard) {
         netExecutor.execute(() -> {
             try {
@@ -582,13 +655,7 @@ public class SpotMonitorService extends Service {
         conn.disconnect();
 
         if (code < 200 || code >= 300) {
-            String desc = "Telegram HTTP " + code;
-            try {
-                JSONObject errJson = new JSONObject(resp);
-                if (errJson.has("description")) desc = errJson.getString("description");
-            } catch (Exception ignored) {
-            }
-            throw new Exception(desc);
+            throw new Exception(parseTelegramError(resp, code));
         }
     }
 

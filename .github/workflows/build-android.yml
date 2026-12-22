@@ -45,12 +45,13 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SPOTIFY_CLIENT_ID: ${{ secrets.VITE_SPOTIFY_CLIENT_ID }}
         run: npm run build
 
       - name: Add Android platform & inject native SpotMonitor service
         env:
-          APP_VERSION: "1.5.0"
-          APP_VERSION_CODE: "6"
+          APP_VERSION: "1.6.0"
+          APP_VERSION_CODE: "7"
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -109,15 +110,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: SpotRace Companion APK v1.5.0
+          name: SpotRace Companion APK v1.6.0
           body: |
-            <!-- version:1.5.0+6 -->
-            File APK **SpotRace Companion v1.5.0** (Release Signed — update langsung via In-App OTA!).
+            <!-- version:1.6.0+7 -->
+            File APK **SpotRace Companion v1.6.0** (Release Signed — update langsung via In-App OTA!).
 
-            ### Yang Baru di v1.5.0
-            - **UI/UX Minimalis & Lebih Mudah Dikontrol**: panel kanan kini berbentuk tab ringkas (`Leaderboard | Analitik | Riwayat`), Topbar lebih tenang, satu tombol kode room langsung menyalin **link undangan (`?room=CODE`)**
-            - **Web-First Auto-Join & Auto-Detect Lagu via Link Spotify (`oEmbed`)**: teman tinggal klik link `?room=CODE` untuk langsung masuk room; di Web bisa tempel link lagu `open.spotify.com/track/...` untuk otomatis menarik judul, artis & cover art (tanpa API key!)
-            - **Fix Bug Auto-Detect Lagu di Android**: perbaiki bug fallback `isMusicActive()` yang sebelumnya tidak mereset ke `false` saat lagu berhenti, tambah fallback `DISPLAY_TITLE`/`ALBUM_ARTIST`/`DISPLAY_SUBTITLE`, dukungan `com.spotify.lite`, status `STATE_BUFFERING`, dan `com.android.music.*` broadcast Spotify
+            ### Yang Baru di v1.6.0
+            - **Auto-Detect Spotify 100% Otomatis di Web (OAuth PKCE)**: cukup tekan `Hubungkan Spotify` (read-only `currently-playing`, tanpa client secret/backend!) — otomatis membaca lagu, artis, & cover art asli dari HP/laptop/TV mana pun setiap 10 detik!
+            - **Deep-Fix Bot Telegram & Auto-Clear Webhook (HTTP 409)**: verifikasi `getMe` (menampilkan `@namabot`), otomatis bersihkan webhook lama (`deleteWebhook`), auto-save token & Chat ID saat tes berhasil, tampilkan status live (`Aktif` / pesan error asli) di Pengaturan Guard
+            - **Pesan Error Telegram Ramah Pengguna**: langsung mendeteksi *Unauthorized*, *chat not found (belum /start)*, dan *bot was blocked*
           files: SpotRace.apk
           make_latest: "true"
         env:

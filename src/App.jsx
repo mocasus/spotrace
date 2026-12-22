@@ -75,6 +75,11 @@ import {
   saveUptimeStats,
   subscribeRoom
 } from './lib/roomSync';
+import {
+  fetchSpotifyCurrentlyPlaying,
+  handleSpotifyCallbackIfPresent,
+  loadSpotifyAuth
+} from './lib/spotifyAuth';
 import { buildInviteUrl, fetchSpotifyTrackMeta } from './lib/spotifyLookup';
 import { isSupabaseConfigured } from './lib/supabase';
 
@@ -94,7 +99,10 @@ const DEFAULT_LIVE = {
   batteryTempC: 32.0,
   isCharging: false,
   autoResumeCount: 0,
-  pendingOledLaunch: false
+  pendingOledLaunch: false,
+  tgStatus: 'idle',
+  tgBotUsername: '',
+  tgLastError: ''
 };
 
 export function App() {
@@ -110,6 +118,7 @@ export function App() {
   const [tutorialOpen, setTutorialOpen] = useState(() => isNativeAndroid() && !hasCompletedOnboarding());
   const [oledOpen, setOledOpen] = useState(false);
   const [webSessionOn, setWebSessionOn] = useState(false);
+  const [spotifyConnected, setSpotifyConnected] = useState(() => !!loadSpotifyAuth()?.accessToken);
   const [webTrackInputOpen, setWebTrackInputOpen] = useState(false);
   const [spotifyLink, setSpotifyLink] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
@@ -299,15 +308,82 @@ export function App() {
     };
   }, [nativeApp]);
 
-  // Web session state sync
+  // Handle Spotify OAuth PKCE callback on load
   useEffect(() => {
-    if (nativeApp) return;
+    handleSpotifyCallbackIfPresent()
+      .then((res) => {
+        if (!res?.handled) return;
+        if (res.error) {
+          showToast(res.error);
+        } else if (res.auth?.accessToken) {
+          setSpotifyConnected(true);
+          showToast('🎵 Spotify terhubung! Auto-detect aktif.');
+        }
+      })
+      .catch(() => {});
+  }, [showToast]);
+
+  // Auto-detect currently playing song via Spotify Web API when OAuth connected (works on Web & APK!)
+  useEffect(() => {
+    if (!spotifyConnected) return undefined;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetchSpotifyCurrentlyPlaying();
+        if (!active) return;
+        if (!res.connected) {
+          setSpotifyConnected(false);
+          if (res.error) showToast(res.error);
+          return;
+        }
+        if (res.error) {
+          return;
+        }
+        if (res.rateLimited) return;
+        // Prefer native APK sensor if actively running & detecting, otherwise use Spotify Web API!
+        if (!nativeApp) {
+          setLive((prev) => ({
+            ...prev,
+            isPlaying: !!res.isPlaying,
+            detectionSource: 'spotify_oauth',
+            ...(res.trackTitle
+              ? {
+                  trackTitle: res.trackTitle,
+                  trackArtist: res.trackArtist || 'Spotify',
+                  trackAlbum: res.trackAlbum || '',
+                  trackThumb: res.trackThumb || ''
+                }
+              : {})
+          }));
+        } else if (res.trackTitle && !liveRef.current.trackTitle) {
+          setLive((prev) => ({
+            ...prev,
+            trackTitle: res.trackTitle,
+            trackArtist: res.trackArtist || 'Spotify',
+            trackThumb: res.trackThumb || prev.trackThumb
+          }));
+        }
+      } catch {
+        // ignore transient network error
+      }
+    };
+    poll();
+    const id = setInterval(poll, 10000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [spotifyConnected, nativeApp, showToast]);
+
+  // Web session state sync (only when Spotify OAuth is NOT connected)
+  useEffect(() => {
+    if (nativeApp || spotifyConnected) return;
     setLive((prev) => ({
       ...prev,
       isPlaying: webSessionOn,
       detectionSource: webSessionOn ? 'web_session' : 'none'
     }));
-  }, [webSessionOn, nativeApp]);
+  }, [webSessionOn, nativeApp, spotifyConnected]);
 
   // 10s online-only minute counter & uptime tracker
   useEffect(() => {
@@ -693,23 +769,44 @@ export function App() {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div className="media-controls">
-                <button
-                  type="button"
-                  className={`media-btn ${webSessionOn ? 'stop' : 'primary'}`}
-                  onClick={() => setWebSessionOn((v) => !v)}
-                >
-                  {webSessionOn ? <Square size={14} /> : <Play size={15} />}
-                  <span>{webSessionOn ? 'Stop Sesi Web' : 'Mulai Sesi Web'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="media-btn"
-                  onClick={() => setWebTrackInputOpen((v) => !v)}
-                  title="Auto-detect lagu dari link Spotify"
-                >
-                  <Music2 size={15} />
-                  <span>Lagu</span>
-                </button>
+                {spotifyConnected ? (
+                  <button
+                    type="button"
+                    className="media-btn primary"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    <Music2 size={15} />
+                    <span>Spotify Auto-Detect Aktif</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="media-btn primary"
+                      onClick={() => setSettingsOpen(true)}
+                      title="Hubungkan akun Spotify agar lagu terdeteksi otomatis di web"
+                    >
+                      <Music2 size={15} />
+                      <span>Hubungkan Spotify</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`media-btn ${webSessionOn ? 'stop' : ''}`}
+                      onClick={() => setWebSessionOn((v) => !v)}
+                    >
+                      {webSessionOn ? <Square size={14} /> : <Play size={15} />}
+                      <span>{webSessionOn ? 'Stop' : 'Manual'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="media-btn"
+                      onClick={() => setWebTrackInputOpen((v) => !v)}
+                      title="Tempel link lagu Spotify"
+                    >
+                      <Link2 size={15} />
+                    </button>
+                  </>
+                )}
               </div>
               {webTrackInputOpen && (
                 <form className="link-detect-form" onSubmit={handleLookupSpotifyLink}>
@@ -923,6 +1020,14 @@ export function App() {
         alerts={alerts}
         onSaveAlerts={handleSaveAlerts}
         displayName={profile.displayName}
+        tgStatus={live.tgStatus}
+        tgBotUsername={live.tgBotUsername}
+        tgLastError={live.tgLastError}
+        spotifyConnected={spotifyConnected}
+        onSpotifyDisconnected={() => {
+          setSpotifyConnected(false);
+          setLive((prev) => ({ ...prev, isPlaying: false, trackTitle: '', trackArtist: '', trackThumb: '' }));
+        }}
         updateProgress={updateProgress}
         onInstallUpdate={handleInAppUpdate}
         onOpenTutorial={() => setTutorialOpen(true)}
