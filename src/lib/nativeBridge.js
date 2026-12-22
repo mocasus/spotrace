@@ -29,18 +29,14 @@ export async function configureSpotAlerts(config) {
   return true;
 }
 
-export async function testTelegramAlert({ botToken, chatId, displayName }) {
-  if (isNativeAndroid()) {
-    return SpotMonitor.testTelegram({ botToken, chatId, displayName });
-  }
-  const text = `✅ Tes alert SpotRace berhasil untuk *${displayName || 'User'}*! Notif akan masuk kalau Spotify berhenti / HP offline / suhu baterai tinggi.`;
+export async function sendTelegramMessage({ botToken, chatId, text }) {
+  if (!botToken || !chatId) return { ok: false };
   const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chat_id: chatId,
-      text,
-      parse_mode: 'Markdown'
+      text
     })
   });
   const data = await res.json().catch(() => ({}));
@@ -48,6 +44,14 @@ export async function testTelegramAlert({ botToken, chatId, displayName }) {
     throw new Error(data.description || 'Gagal mengirim pesan Telegram. Cek Bot Token & Chat ID.');
   }
   return { ok: true };
+}
+
+export async function testTelegramAlert({ botToken, chatId, displayName }) {
+  if (isNativeAndroid()) {
+    return SpotMonitor.testTelegram({ botToken, chatId, displayName });
+  }
+  const text = `✅ Tes alert SpotRace berhasil untuk ${displayName || 'User'}! Notif akan masuk kalau Spotify berhenti / HP offline / suhu baterai tinggi / peringkat disalip.`;
+  return sendTelegramMessage({ botToken, chatId, text });
 }
 
 export async function openNotificationAccess() {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Download, LogOut, RefreshCw, Send, ShieldCheck, X } from 'lucide-react';
+import { Bell, CheckCircle2, Download, HelpCircle, LogOut, RefreshCw, Send, ShieldCheck, Target, X } from 'lucide-react';
 import { checkForApkUpdate, getInstalledVersion, openApkDownload, RELEASE_APK_URL } from '../lib/appUpdate';
 import { APP_VERSION } from '../lib/appVersion';
 import {
@@ -17,6 +17,7 @@ export function SettingsModal({
   displayName,
   updateProgress = null,
   onInstallUpdate,
+  onOpenTutorial,
   onLeaveRoom,
   onToast
 }) {
@@ -65,6 +66,7 @@ export function SettingsModal({
       chatId: form.chatId.trim(),
       stopAlertSec: Math.max(20, Math.min(900, Number(form.stopAlertSec) || 60)),
       tempAlertC: Math.max(36, Math.min(50, Number(form.tempAlertC) || 42)),
+      dailyGoalMin: Math.max(30, Math.min(1440, Number(form.dailyGoalMin) || 600)),
       oledDimOpacity: Math.max(0.25, Math.min(1, Number(form.oledDimOpacity) || 0.72))
     });
     onClose();
@@ -165,7 +167,46 @@ export function SettingsModal({
                       ? 'Pasang Ulang APK'
                       : 'Unduh APK Terbaru'}
               </button>
+              {onOpenTutorial && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    onClose?.();
+                    onOpenTutorial();
+                  }}
+                >
+                  <HelpCircle size={14} /> Panduan Setup
+                </button>
+              )}
             </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Target size={15} color="#1db954" /> Target Harian &amp; Kompetisi
+            </strong>
+            <div className="field">
+              <label htmlFor="dailyGoal">Target menit per hari ({Math.round((Number(form.dailyGoalMin) || 600) / 60 * 10) / 10} jam)</label>
+              <input
+                id="dailyGoal"
+                className="input num"
+                type="number"
+                min={30}
+                max={1440}
+                step={30}
+                value={form.dailyGoalMin ?? 600}
+                onChange={(e) => setForm((f) => ({ ...f, dailyGoalMin: e.target.value }))}
+              />
+            </div>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.notifyOvertake !== false}
+                onChange={(e) => setForm((f) => ({ ...f, notifyOvertake: e.target.checked }))}
+              />
+              Alert otomatis (app + Telegram) saat posisi saya disalip teman
+            </label>
           </div>
 
           {nativeApp && (

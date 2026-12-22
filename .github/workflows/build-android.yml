@@ -49,8 +49,8 @@ jobs:
 
       - name: Add Android platform & inject native SpotMonitor service
         env:
-          APP_VERSION: "1.1.0"
-          APP_VERSION_CODE: "2"
+          APP_VERSION: "1.2.0"
+          APP_VERSION_CODE: "3"
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -106,15 +106,17 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: SpotRace Companion APK v1.1.0
+          name: SpotRace Companion APK v1.2.0
           body: |
-            <!-- version:1.1.0+2 -->
-            File APK **SpotRace Companion v1.1.0** (Release Signed — update langsung menimpa versi lama via In-App OTA!).
+            <!-- version:1.2.0+3 -->
+            File APK **SpotRace Companion v1.2.0** (Release Signed — update langsung via In-App OTA!).
 
-            ### Yang Baru di v1.1.0
-            - **In-App Auto-Update OTA** seperti Kasir Dapur Cilok: cek update otomatis, download langsung di dalam app dengan progress bar `%`, validasi file APK (`PK`), izin sumber tak dikenal, dan auto-buka pemasang Android (`FileProvider`)
-            - **Persistent Release Signing**: update berikutnya selalu bisa langsung menimpa tanpa uninstall (data room & pengaturan Telegram aman)
-            - **Bundled Supabase Config**: sudah langsung terhubung ke Supabase dari GitHub Secrets
+            ### Yang Baru di v1.2.0
+            - **Tutorial Onboarding Interaktif (4 Langkah)**: muncul otomatis saat install pertama kali + tombol `?` di Topbar (status izin notifikasi live, tombol 1-tap buka izin Android, panduan Telegram, & tips standby 24/7)
+            - **Target Harian (Pace Tracker)**: progress bar menit harian + estimasi jam selesai
+            - **Alert "Disalip Teman!"**: notifikasi di app + Telegram otomatis saat peringkat kamu disalip teman di leaderboard
+            - **Grafik Menit 7 Hari + Top 5 Lagu & Artis Room**: analitik langsung dari `track_logs`
+            - **Thermal Guard Auto-Dim & Skor Uptime %**: layar Mode OLED otomatis meredup saat suhu `>= 39°C` + pantau persentase uptime & jumlah putus harian
           files: SpotRace.apk
           make_latest: "true"
         env:

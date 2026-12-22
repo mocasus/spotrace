@@ -4,6 +4,9 @@ import { dayKey, makeId, weekKey } from './format';
 const LOCAL_PROFILE_KEY = 'spotrace.profile.v1';
 const LOCAL_ALERTS_KEY = 'spotrace.alerts.v1';
 const LOCAL_DEMO_KEY = 'spotrace.demoRoom.v1';
+const LOCAL_HISTORY_KEY = 'spotrace.history.v1';
+const LOCAL_UPTIME_KEY = 'spotrace.uptime.v1';
+const LOCAL_ONBOARDED_KEY = 'spotrace.onboarded.v1';
 
 export const DEFAULT_ALERTS = {
   enabled: true,
@@ -12,8 +15,68 @@ export const DEFAULT_ALERTS = {
   stopAlertSec: 60,
   tempAlertC: 42,
   notifyRecovery: true,
+  notifyOvertake: true,
+  dailyGoalMin: 600,
   oledDimOpacity: 0.72
 };
+
+export function hasCompletedOnboarding() {
+  try {
+    return localStorage.getItem(LOCAL_ONBOARDED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markOnboardingCompleted() {
+  try {
+    localStorage.setItem(LOCAL_ONBOARDED_KEY, '1');
+  } catch {
+    // ignore
+  }
+}
+
+export function loadDailyHistory() {
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDailyHistory(map) {
+  try {
+    const keys = Object.keys(map).sort().slice(-30);
+    const trimmed = {};
+    keys.forEach((k) => {
+      trimmed[k] = map[k];
+    });
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadUptimeStats() {
+  const tk = dayKey();
+  try {
+    const raw = localStorage.getItem(LOCAL_UPTIME_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && parsed.todayKey === tk) return parsed;
+  } catch {
+    // ignore
+  }
+  return { todayKey: tk, playingTicks: 0, totalTicks: 0, drops: 0 };
+}
+
+export function saveUptimeStats(stats) {
+  try {
+    localStorage.setItem(LOCAL_UPTIME_KEY, JSON.stringify(stats));
+  } catch {
+    // ignore
+  }
+}
 
 export function loadProfile() {
   try {

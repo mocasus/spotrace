@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { BatteryCharging, BatteryMedium, Thermometer, Wifi, WifiOff } from 'lucide-react';
+import { BatteryCharging, BatteryMedium, ShieldAlert, Thermometer, Wifi, WifiOff } from 'lucide-react';
 import { fmtClock, fmtMinutes } from '../lib/format';
 import { setKeepScreenOn } from '../lib/nativeBridge';
 
-export function OledSaver({ open, onClose, minutesToday, trackTitle, trackArtist, isPlaying, isOnline, batteryPct, batteryTempC, isCharging, dimOpacity = 0.72 }) {
+export function OledSaver({
+  open,
+  onClose,
+  minutesToday,
+  trackTitle,
+  trackArtist,
+  isPlaying,
+  isOnline,
+  batteryPct,
+  batteryTempC,
+  isCharging,
+  uptimePct = 100,
+  dimOpacity = 0.72
+}) {
   const [clock, setClock] = useState(() => fmtClock());
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const lastTapRef = useRef(0);
@@ -28,6 +41,12 @@ export function OledSaver({ open, onClose, minutesToday, trackTitle, trackArtist
 
   if (!open) return null;
 
+  const temp = Number(batteryTempC) || 0;
+  const thermalDimActive = temp >= 39;
+  const effectiveOpacity = thermalDimActive
+    ? Math.min(0.32, Math.max(0.22, dimOpacity * 0.45))
+    : Math.max(0.25, Math.min(1, dimOpacity));
+
   const handleTap = () => {
     const now = Date.now();
     if (now - lastTapRef.current < 360) {
@@ -42,11 +61,11 @@ export function OledSaver({ open, onClose, minutesToday, trackTitle, trackArtist
         className="oled-content"
         style={{
           transform: `translate(${offset.x}px, ${offset.y}px)`,
-          opacity: Math.max(0.25, Math.min(1, dimOpacity))
+          opacity: effectiveOpacity
         }}
       >
         <div className="oled-clock num">{clock}</div>
-        <div className="oled-mins num">{fmtMinutes(minutesToday)} hari ini</div>
+        <div className="oled-mins num">{fmtMinutes(minutesToday)} hari ini · Uptime {uptimePct}%</div>
         <div className="oled-track">
           {isPlaying ? `▶ ${trackTitle || 'Spotify aktif'}${trackArtist ? ` — ${trackArtist}` : ''}` : '⏸ Tidak sedang memutar'}
         </div>
@@ -59,11 +78,16 @@ export function OledSaver({ open, onClose, minutesToday, trackTitle, trackArtist
             {isCharging ? <BatteryCharging size={13} /> : <BatteryMedium size={13} />}
             {batteryPct}%
           </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: batteryTempC >= 42 ? '#ef4444' : undefined }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: temp >= 42 ? '#ef4444' : thermalDimActive ? '#f59e0b' : undefined }}>
             <Thermometer size={13} />
-            {Number(batteryTempC || 0).toFixed(1)}°C
+            {temp.toFixed(1)}°C
           </span>
         </div>
+        {thermalDimActive && (
+          <div className="oled-thermal">
+            <ShieldAlert size={13} /> Thermal Guard aktif — layar diredupkan otomatis untuk mendinginkan HP
+          </div>
+        )}
         <div className="oled-exit">Ketuk 2× layar untuk keluar mode OLED</div>
       </div>
     </div>

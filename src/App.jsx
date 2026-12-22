@@ -8,19 +8,23 @@ import {
   Download,
   Flame,
   Headphones,
+  HelpCircle,
   Moon,
   Play,
   RefreshCw,
   Settings,
   Square,
+  Target,
   Thermometer,
   Trophy,
   Wifi,
   WifiOff,
   X
 } from 'lucide-react';
+import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { Lobby } from './components/Lobby';
 import { OledSaver } from './components/OledSaver';
+import { OnboardingModal } from './components/OnboardingModal';
 import { SettingsModal } from './components/SettingsModal';
 import {
   checkForApkUpdate,
@@ -31,6 +35,7 @@ import {
 } from './lib/appUpdate';
 import {
   dayKey,
+  fmtClock,
   fmtMinutes,
   fmtRelative,
   isHeartbeatFresh,
@@ -41,6 +46,7 @@ import {
   configureSpotAlerts,
   getSpotStatus,
   isNativeAndroid,
+  sendTelegramMessage,
   startSpotMonitorService,
   stopSpotMonitorService,
   subscribeSpotStatus
@@ -49,12 +55,18 @@ import {
   clearProfile,
   createOrJoinRoom,
   fetchRoomSnapshot,
+  hasCompletedOnboarding,
   loadAlerts,
+  loadDailyHistory,
   loadProfile,
+  loadUptimeStats,
+  markOnboardingCompleted,
   pushMemberHeartbeat,
   pushTrackLog,
   saveAlerts,
+  saveDailyHistory,
   saveProfile,
+  saveUptimeStats,
   subscribeRoom
 } from './lib/roomSync';
 import { isSupabaseConfigured } from './lib/supabase';
@@ -81,20 +93,28 @@ export function App() {
   const [logs, setLogs] = useState([]);
   const [range, setRange] = useState('today'); // today | week | total
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(() => !hasCompletedOnboarding());
   const [oledOpen, setOledOpen] = useState(false);
   const [simPlaying, setSimPlaying] = useState(false);
   const [toast, setToast] = useState('');
+  const [dailyHistory, setDailyHistory] = useState(() => loadDailyHistory());
+  const [uptime, setUptime] = useState(() => loadUptimeStats());
   const [apkUpdate, setApkUpdate] = useState(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(null);
 
   const profileRef = useRef(profile);
   const liveRef = useRef(live);
+  const alertsRef = useRef(alerts);
+  const prevRankRef = useRef(null);
+  const lastOvertakeAlertRef = useRef(0);
+  const prevPlayingRef = useRef(false);
   const lastTrackRef = useRef('');
   const lastTrackStartRef = useRef(0);
   const toastTimerRef = useRef(null);
   profileRef.current = profile;
   liveRef.current = live;
+  alertsRef.current = alerts;
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -276,12 +296,33 @@ export function App() {
       const online = typeof navigator !== 'undefined' ? navigator.onLine !== false && st.isOnline !== false : st.isOnline !== false;
       const activelyPlaying = st.isPlaying && online;
 
+      // Update uptime & drop count
+      setUptime((prev) => {
+        const base = prev.todayKey === tk ? prev : { todayKey: tk, playingTicks: 0, totalTicks: 0, drops: 0 };
+        const dropped = prevPlayingRef.current && !activelyPlaying;
+        const nextUptime = {
+          todayKey: tk,
+          playingTicks: base.playingTicks + (activelyPlaying ? 1 : 0),
+          totalTicks: base.totalTicks + 1,
+          drops: base.drops + (dropped ? 1 : 0)
+        };
+        saveUptimeStats(nextUptime);
+        return nextUptime;
+      });
+      prevPlayingRef.current = activelyPlaying;
+
       if (activelyPlaying) {
         const inc = 10 / 60; // 10-second tick
         nextProf.minutesToday = +(Number(nextProf.minutesToday || 0) + inc).toFixed(2);
         nextProf.minutesWeek = +(Number(nextProf.minutesWeek || 0) + inc).toFixed(2);
         nextProf.minutesTotal = +(Number(nextProf.minutesTotal || 0) + inc).toFixed(2);
         changed = true;
+
+        setDailyHistory((prev) => {
+          const nextMap = { ...prev, [tk]: nextProf.minutesToday };
+          saveDailyHistory(nextMap);
+          return nextMap;
+        });
 
         const trackSig = `${st.trackTitle || ''}|${st.trackArtist || ''}`;
         if (st.trackTitle && trackSig !== lastTrackRef.current) {
@@ -378,17 +419,63 @@ export function App() {
     return [...members].sort((a, b) => (Number(b[key]) || 0) - (Number(a[key]) || 0));
   }, [members, range]);
 
+  // Overtake detection: alert when another friend passes your rank
+  useEffect(() => {
+    if (!profile || sortedMembers.length < 2) return;
+    const myIdx = sortedMembers.findIndex((m) => m.id === profile.memberId);
+    if (myIdx < 0) return;
+    const myRank = myIdx + 1;
+    const prevRank = prevRankRef.current;
+    prevRankRef.current = myRank;
+
+    if (prevRank !== null && myRank > prevRank && alertsRef.current.notifyOvertake !== false) {
+      const now = Date.now();
+      if (now - lastOvertakeAlertRef.current >= 10 * 60 * 1000) {
+        lastOvertakeAlertRef.current = now;
+        const overtaker = sortedMembers[myIdx - 1]?.display_name || 'Temanmu';
+        showToast(`🚨 ${overtaker} baru saja menyalip posisimu ke #${myRank}!`);
+        const cfg = alertsRef.current;
+        if (cfg.botToken && cfg.chatId) {
+          sendTelegramMessage({
+            botToken: cfg.botToken,
+            chatId: cfg.chatId,
+            text: `🚨 [SpotRace] ${overtaker} baru saja menyalip ${profile.displayName} di room ${profile.roomCode}! Posisimu sekarang #${myRank}.`
+          }).catch(() => {});
+        }
+      }
+    }
+  }, [sortedMembers, profile, showToast]);
+
   const maxScore = useMemo(() => {
     const key = range === 'today' ? 'minutes_today' : range === 'week' ? 'minutes_week' : 'minutes_total';
     return Math.max(60, ...sortedMembers.map((m) => Number(m[key]) || 0));
   }, [sortedMembers, range]);
 
+  const closeTutorial = () => {
+    markOnboardingCompleted();
+    setTutorialOpen(false);
+  };
+
   if (!profile) {
-    return <Lobby onEnterRoom={handleEnterRoom} />;
+    return (
+      <>
+        <Lobby onEnterRoom={handleEnterRoom} />
+        <OnboardingModal
+          open={tutorialOpen}
+          hasNotificationAccess={live.hasNotificationAccess}
+          onClose={closeTutorial}
+        />
+      </>
+    );
   }
 
   const tempWarn = live.batteryTempC >= (Number(alerts.tempAlertC) || 42);
   const myStatus = !live.isOnline ? 'offline' : live.isPlaying ? 'playing' : 'paused';
+  const dailyGoal = Math.max(30, Number(alerts.dailyGoalMin) || 600);
+  const goalPct = Math.min(100, Math.round(((Number(profile.minutesToday) || 0) / dailyGoal) * 100));
+  const goalRemain = Math.max(0, Math.round(dailyGoal - (Number(profile.minutesToday) || 0)));
+  const etaClock = goalRemain > 0 ? fmtClock(Date.now() + goalRemain * 60000) : null;
+  const uptimePct = uptime.totalTicks > 0 ? Math.round((uptime.playingTicks / uptime.totalTicks) * 100) : 100;
 
   return (
     <div className="app-shell">
@@ -415,6 +502,9 @@ export function App() {
           <button type="button" className="btn-secondary" onClick={() => setOledOpen(true)}>
             <Moon size={15} />
             Mode OLED
+          </button>
+          <button type="button" className="icon-btn" onClick={() => setTutorialOpen(true)} title="Panduan setup APK">
+            <HelpCircle size={17} />
           </button>
           <button type="button" className="icon-btn" onClick={loadRoom} title="Muat ulang data">
             <RefreshCw size={16} />
@@ -530,6 +620,29 @@ export function App() {
             </div>
           </div>
 
+          <div className="pace-box">
+            <div className="pace-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
+                <Target size={14} color="#1db954" />
+                Target Harian: {fmtMinutes(dailyGoal)}
+              </span>
+              <span className="num" style={{ fontSize: 12, fontWeight: 800, color: goalPct >= 100 ? '#5ee98c' : 'var(--ink-soft)' }}>
+                {goalPct}%
+              </span>
+            </div>
+            <div className="bar-track" style={{ height: 8 }}>
+              <div className="bar-fill" style={{ width: `${goalPct}%` }} />
+            </div>
+            <div className="pace-foot num">
+              <span>
+                {goalPct >= 100
+                  ? '🎉 Target harian tercapai!'
+                  : `Kurang ${fmtMinutes(goalRemain)}${myStatus === 'playing' && etaClock ? ` · Estimasi selesai ${etaClock}` : ''}`}
+              </span>
+              <span>Uptime {uptimePct}% · {uptime.drops}× putus</span>
+            </div>
+          </div>
+
           <div className="device-health num">
             <span className="health-item">
               {live.isOnline ? <Wifi size={15} color="#1db954" /> : <WifiOff size={15} color="#ef4444" />}
@@ -635,6 +748,13 @@ export function App() {
         </section>
       </main>
 
+      {/* 7-day chart & Top Tracks/Artists */}
+      <AnalyticsPanel
+        dailyHistory={dailyHistory}
+        minutesToday={profile.minutesToday}
+        logs={logs}
+      />
+
       {/* Activity Feed */}
       <section className="card">
         <div className="card-head">
@@ -671,7 +791,15 @@ export function App() {
         batteryPct={live.batteryPct}
         batteryTempC={live.batteryTempC}
         isCharging={live.isCharging}
+        uptimePct={uptimePct}
         dimOpacity={alerts.oledDimOpacity}
+      />
+
+      <OnboardingModal
+        open={tutorialOpen}
+        hasNotificationAccess={live.hasNotificationAccess}
+        onClose={closeTutorial}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <SettingsModal
@@ -682,6 +810,7 @@ export function App() {
         displayName={profile.displayName}
         updateProgress={updateProgress}
         onInstallUpdate={handleInAppUpdate}
+        onOpenTutorial={() => setTutorialOpen(true)}
         onLeaveRoom={handleLeaveRoom}
         onToast={showToast}
       />
